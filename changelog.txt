@@ -1,5 +1,9 @@
 *** WooCommerce Square Changelog ***
 
+= 5.4.4 - 2026-12-02 =
+* Fix - Hardened validation of the product quantity when adding to the cart with a Digital Wallet on the product page.
+* Fix - Hardened validation of very large order totals at checkout.
+
 = 5.4.3 - 2026-08-06 =
 * Fix - Hardened validation of guest billing details submitted on the order payment page.
 * Dev - Update WordPress Coding Standards to 3.4.1.
