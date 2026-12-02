@@ -47,7 +47,6 @@ class Money_Utility {
 	 * @param string $currency currency code
 	 *
 	 * @return \Square\Models\Money
-	 * @throws \InvalidArgumentException When the amount is too large to be converted to cents.
 	 */
 	public static function amount_to_money( $amount, $currency ) {
 		$amount_money = new \Square\Models\Money();
@@ -66,7 +65,6 @@ class Money_Utility {
 	 * @param float $amount float amount to convert
 	 * @param string $currency currency code for the amount
 	 * @return int
-	 * @throws \InvalidArgumentException When the amount is too large to be converted to cents.
 	 */
 	public static function amount_to_cents( $amount, $currency = '' ) {
 
@@ -75,15 +73,7 @@ class Money_Utility {
 		}
 
 		$cents_factor = 10 ** self::get_currency_decimals( $currency );
-		$cents        = round( $cents_factor * $amount );
-
-		// A float beyond 2^53 is no longer exact to the cent, and casting one that does not fit an integer
-		// does not fail: it wraps around to an unrelated amount. Never send such an amount to Square.
-		if ( ! is_finite( $cents ) || abs( $cents ) > min( PHP_INT_MAX, 2 ** 53 ) ) {
-			throw new \InvalidArgumentException( esc_html__( 'The amount is too large to be processed.', 'woocommerce-square' ) );
-		}
-
-		return (int) $cents;
+		return (int) ( round( $cents_factor * $amount ) );
 	}
 
 

@@ -1971,10 +1971,9 @@ abstract class Payment_Gateway extends \WC_Payment_Gateway {
 		$decimals = min( wc_get_price_decimals(), 10 );
 		$factor   = pow( 10, $decimals );
 
-		// The rounded values are whole numbers, but are not cast to integers: a float that does not fit one wraps around.
-		$order_total         = round( (float) $order->get_total() * $factor );
-		$gift_card_total     = round( (float) $order->payment->partial_total->gift_card * $factor );
-		$other_gateway_total = round( (float) $order->payment->partial_total->other_gateway * $factor );
+		$order_total         = (int) round( (float) $order->get_total() * $factor );
+		$gift_card_total     = (int) round( (float) $order->payment->partial_total->gift_card * $factor );
+		$other_gateway_total = (int) round( (float) $order->payment->partial_total->other_gateway * $factor );
 		$sum                 = $gift_card_total + $other_gateway_total;
 
 		// Allow 1 unit in smallest currency unit for float/rounding edge cases.
