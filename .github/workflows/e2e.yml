@@ -18,7 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        type: [ '@general', '@cashapp', '@sync', '@giftcard' ]
+        type: [ '@general' ]
+        variant: [ 'latest', 'prev-subs', 'no-subs', 'mem512' ]
     env:
       WP_ADMIN_USERNAME: ${{ secrets.WP_ADMIN_USERNAME }}
       WP_ADMIN_PASSWORD: ${{ secrets.WP_ADMIN_PASSWORD }}
@@ -28,7 +29,7 @@ jobs:
       GH_TOKEN: ${{ secrets.ORG_DOWNLOADS }}
     permissions:
       pull-requests: write
-    name: E2E tests (${{ matrix.type }})
+    name: E2E diag (${{ matrix.variant }})
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
@@ -51,11 +52,27 @@ jobs:
       - name: Install required WP plugins
         run: |
           gh release download --repo woocommerce/woocommerce-pre-orders --pattern  woocommerce-pre-orders.zip --dir ./test-plugins
-          gh release download --repo woocommerce/woocommerce-subscriptions --pattern  woocommerce-subscriptions.zip --dir ./test-plugins
+          gh release list --repo woocommerce/woocommerce-subscriptions --limit 6
+          gh release list --repo woocommerce/woocommerce-pre-orders --limit 3
+          SUBS_TAG=""
+          if [ "${{ matrix.variant }}" = "prev-subs" ]; then
+            SUBS_TAG=$(gh release list --repo woocommerce/woocommerce-subscriptions --exclude-drafts --exclude-pre-releases --limit 2 --json tagName -q '.[1].tagName')
+          fi
+          echo "Subscriptions tag: ${SUBS_TAG:-latest}"
+          gh release download $SUBS_TAG --repo woocommerce/woocommerce-subscriptions --pattern  woocommerce-subscriptions.zip --dir ./test-plugins
           cd ./test-plugins
           unzip -o woocommerce-pre-orders.zip
           unzip -o woocommerce-subscriptions.zip
           cd ..
+          grep -m1 "Version:" test-plugins/woocommerce-subscriptions/woocommerce-subscriptions.php
+          grep -m1 "Version:" test-plugins/woocommerce-pre-orders/woocommerce-pre-orders.php
+          if [ "${{ matrix.variant }}" = "no-subs" ]; then
+            jq '.env.tests.plugins |= map(select(. != "./test-plugins/woocommerce-subscriptions"))' .wp-env.json > tmp.json && mv tmp.json .wp-env.json
+          fi
+          if [ "${{ matrix.variant }}" = "mem512" ]; then
+            jq '.env.tests.config.WP_MEMORY_LIMIT = "512M"' .wp-env.json > tmp.json && mv tmp.json .wp-env.json
+          fi
+          cat .wp-env.json
 
       - name: Set the core version
         if: "${{ contains(github.event.pull_request.labels.*.name, 'needs: WP RC test') }}"
@@ -63,16 +80,29 @@ jobs:
         run: ./tests/bin/set-core-version.js WordPress/WordPress#master
 
       - name: Setup E2E environment
-        run: npm run env:start
+        run: |
+          set +e -o pipefail
+          npm run env:start 2>&1 | tee setup.log
+          rc=$?
+          echo "Memory errors in setup: $(grep -c 'Allowed memory size' setup.log)"
+          exit $rc
+
+      - name: Diagnostics
+        if: always()
+        run: |
+          npx wp-env run tests-cli wp core version || true
+          npx wp-env run tests-cli wp plugin list --fields=name,status,version || true
+          npx wp-env run tests-cli wp eval 'echo "memory_limit=" . ini_get("memory_limit") . " WP_MEMORY_LIMIT=" . WP_MEMORY_LIMIT . "\n";' || true
+          npx wp-env run tests-cli wp option get siteurl --require=wp-content/plugins/woocommerce-square/tests/e2e/config/diag-rest-init.php || true
 
       - name: Run E2E tests
         id: square_e2e_tests
-        if: ${{ github.event_name == 'pull_request' && matrix.type != '@general' }}
+        if: ${{ false }}
         run: npm run test:e2e -- --grep ${{ matrix.type }}
 
       - name: Run E2E tests (General)
         id: square_e2e_tests_general
-        if: ${{ github.event_name == 'pull_request' && matrix.type == '@general' }}
+        if: ${{ false }}
         run: npm run test:e2e -- --grep-invert "@cashapp|@sync|@giftcard"
 
       - name: Run E2E Smoke Test
@@ -86,7 +116,7 @@ jobs:
       - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
         if: always()
         with:
-          name: playwright-report-${{ matrix.type }}
+          name: playwright-report-${{ matrix.variant }}
           path: tests/e2e/test-results/report
           retention-days: 2
           if-no-files-found: ignore
