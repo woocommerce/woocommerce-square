@@ -451,7 +451,13 @@ class Digital_Wallet {
 			throw new \Exception( sprintf( esc_html__( 'Product with the ID (%d) cannot be found.', 'woocommerce-square' ), absint( $product_id ) ) );
 		}
 
-		$quantity = $product->is_sold_individually() ? 1 : $quantity;
+		// The quantity can come straight from the request. WC_Cart::add_to_cart() expects a valid stock amount,
+		// so normalize it the way WooCommerce's own add to cart handlers do: a fraction of a unit must not be kept.
+		$quantity = $product->is_sold_individually() ? 1 : wc_stock_amount( $quantity );
+
+		if ( $quantity <= 0 ) {
+			throw new \Exception( esc_html__( 'Please enter a valid quantity.', 'woocommerce-square' ) );
+		}
 
 		if ( 'variable' === $product->get_type() && ! empty( $attributes ) ) {
 			$data_store   = \WC_Data_Store::load( 'product' );
@@ -460,6 +466,18 @@ class Digital_Wallet {
 			if ( ! empty( $variation_id ) ) {
 				$product = wc_get_product( $variation_id );
 			}
+		}
+
+		// A product whose unit price is chargeable must never check out for a charge that rounds to zero.
+		// On a store that allows decimal quantities the quantity can stay positive yet round the line total
+		// to zero, which the block checkout stops but this express path does not. Refuse it here. A free or
+		// sub-unit-priced product (its unit price already rounds to zero) is left alone, since WooCommerce
+		// treats it as costing nothing regardless of quantity.
+		$decimals   = wc_get_price_decimals();
+		$unit_price = (float) $product->get_price();
+
+		if ( round( $unit_price, $decimals ) > 0 && round( $quantity * $unit_price, $decimals ) <= 0 ) {
+			throw new \Exception( esc_html__( 'Please enter a valid quantity.', 'woocommerce-square' ) );
 		}
 
 		if ( ! $product->has_enough_stock( $quantity ) ) {
