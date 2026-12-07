@@ -210,7 +210,7 @@ export function useGooglePay( payments, paymentRequest ) {
 					} );
 
 				setGooglePay( __googlePay );
-			} catch ( e ) {}
+			} catch {}
 		} )();
 	}, [ payments, paymentRequest ] );
 
@@ -238,7 +238,7 @@ export function useApplePay( payments, paymentRequest ) {
 				const __applePay = await payments.applePay( paymentRequest );
 
 				setApplePay( __applePay );
-			} catch ( e ) {}
+			} catch {}
 		} )();
 	}, [ payments, paymentRequest ] );
 
