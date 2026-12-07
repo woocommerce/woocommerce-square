@@ -372,7 +372,14 @@ export async function gotoOrderEditPage( page, orderId ) {
 
 export async function doSquareRefund( page, amount = '' ) {
 	await page.locator( '.refund-items' ).click();
-	await page.locator( '.refund_order_item_qty' ).fill( '1' );
+
+	// WooCommerce 11.4+ caps the refund quantity at the units not yet refunded (max attribute),
+	// and rejects a refund for more. After the item has been refunded, refund by amount only.
+	const refundQty = page.locator( '.refund_order_item_qty' );
+	const maxQty = await refundQty.getAttribute( 'max' );
+	if ( null === maxQty || '' === maxQty || Number( maxQty ) >= 1 ) {
+		await refundQty.fill( '1' );
+	}
 	if ( await page.locator( '#refund_amount' ).isEditable() ) {
 		await page.locator( '#refund_amount' ).fill( '' );
 	}
