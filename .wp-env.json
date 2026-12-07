@@ -22,6 +22,7 @@
 	},
 	"config": {
 		"WP_ALLOW_MULTISITE": true,
-		"ALTERNATE_WP_CRON": true
+		"ALTERNATE_WP_CRON": true,
+		"WP_MEMORY_LIMIT": "256M"
 	}
 }
