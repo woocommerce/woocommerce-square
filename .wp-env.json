@@ -12,7 +12,7 @@
 				"wp-cli.yml": "./tests/e2e/config/wp-cli.yml"
 			},
 			"plugins": [
-				"https://downloads.wordpress.org/plugin/woocommerce.zip",
+				"https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip",
 				"https://downloads.wordpress.org/plugin/email-log.zip",
 				".",
 				"./test-plugins/woocommerce-subscriptions",
