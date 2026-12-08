@@ -4,7 +4,7 @@
  * Requires Plugins: woocommerce
  * Version: 5.5.5
  * Plugin URI: https://woocommerce.com/products/square/
- * Requires at least: 6.9
+ * Requires at least: 7.0
  * Tested up to: 7.2
  * Requires PHP: 7.4
  * PHP tested up to: 8.4
@@ -60,7 +60,7 @@ class WooCommerce_Square_Loader {
 	const MINIMUM_PHP_VERSION = '7.4.0';
 
 	/** minimum WordPress version required by this plugin */
-	const MINIMUM_WP_VERSION = '6.9';
+	const MINIMUM_WP_VERSION = '7.0';
 
 	/** minimum WooCommerce version required by this plugin */
 	const MINIMUM_WC_VERSION = '11.2';
