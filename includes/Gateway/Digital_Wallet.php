@@ -468,6 +468,12 @@ class Digital_Wallet {
 			}
 		}
 
+		// Attributes describe a variation, and WC_Cart::add_to_cart() validates them for variations only. For any other
+		// product type they would be stored as posted and saved as order item meta at checkout, so drop them here.
+		if ( ! $product->is_type( 'variation' ) ) {
+			$attributes = array();
+		}
+
 		// A product whose unit price is chargeable must never check out for a charge that rounds to zero.
 		// On a store that allows decimal quantities the quantity can stay positive yet round the line total
 		// to zero, which the block checkout stops but this express path does not. Refuse it here. A free or

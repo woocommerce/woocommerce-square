@@ -1,5 +1,15 @@
 *** WooCommerce Square Changelog ***
 
+= 5.5.5 - 2026-12-08 =
+* Fix - Improve the display of card payment details in order notes.
+* Fix - Improve billing details handling on the order payment page.
+* Fix - Improve how products are added to the cart from the express payment buttons.
+* Fix - Improve how checkout payments, split payments, and order fulfillment sync handle orders that are not fully captured.
+* Fix - Improve payment processing on the pay-for-order page.
+* Fix - Improve how order status is set from the Square payment result, and show the payment status in the order note when an order is put on hold.
+* Dev - Bump WordPress "tested up to" version 7.2.
+* Dev - Update development dependencies to patch a security advisory.
+
 = 5.5.4 - 2026-12-02 =
 * Fix - Hardened validation of the product quantity when adding to the cart with a Digital Wallet on the product page.
 * Fix - Hardened validation of very large order totals at checkout.
