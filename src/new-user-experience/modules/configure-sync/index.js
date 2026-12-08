@@ -142,7 +142,7 @@ export const ConfigureSync = ( {
 										"Choose the origin for updates to synced products. Inventory in Square is always checked for adjustments when sync is enabled. %1$sLearn more%2$s about choosing a system of record or %3$screate a ticket%4$s if you're experiencing technical issues.",
 										'woocommerce-square'
 									),
-									'<a href="https://woocommerce.com/document/woocommerce-square/#section-8" target="_blank">',
+									'<a href="https://woocommerce.com/document/woocommerce-square/sync-settings/#sync-settings" target="_blank">',
 									'</a>',
 									'<a href="https://wordpress.org/support/plugin/woocommerce-square/" target="_blank">',
 									'</a>'
@@ -446,7 +446,7 @@ export const ConfigureSync = ( {
 																'Doing so will update existing WooCommerce products with the latest information from Square. %1$sView Documentation%2$s.',
 																'woocommerce-square'
 															),
-															'<a href="https://woocommerce.com/document/woocommerce-square/#section-8" target="_blank">',
+															'<a href="https://woocommerce.com/document/woocommerce-square/sync-settings/#import-products" target="_blank">',
 															'</a>'
 														)
 													) }
