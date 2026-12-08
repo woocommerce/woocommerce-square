@@ -1813,6 +1813,14 @@ abstract class Payment_Gateway extends \WC_Payment_Gateway {
 					return false;
 				}
 
+				// Both parts of a split are captured together by paying the Square order they belong to. Without that
+				// order (e.g. CreateOrder was refused) Square would put each part on an order of its own worth only that
+				// part, which can never be captured and would be mistaken by the order poll for this order's Square order.
+				if ( empty( $order->square_order_id ) ) {
+					$this->mark_order_as_failed( $order, esc_html__( 'The payment could not be split because no Square order was created for it.', 'woocommerce-square' ) );
+					return false;
+				}
+
 				// Save the charge type as `PARTIAL`.
 				$this->update_order_meta( $order, 'charge_type', self::CHARGE_TYPE_PARTIAL );
 			}
@@ -2091,9 +2099,57 @@ abstract class Payment_Gateway extends \WC_Payment_Gateway {
 				Performance_Logger::end( 'handle_payment_response', $this->get_plugin() );
 				return true;
 			} else {
-				Performance_Logger::end( 'handle_payment_response', $this->get_plugin(), true );
+				// PayOrder failed, so nothing was captured. Forget the Square order of this attempt — the order poll
+				// matches orders by this ID and would otherwise find it still OPEN and treat this order as paid. Cancel
+				// both authorizations independently: the cancel request throws on a transport or API error, so one
+				// failing must not leave the other held or stop the order being failed. Note any authorization that
+				// could not be cancelled so staff can void it in the Square Dashboard.
+				$this->delete_order_meta( $order, 'square_order_id' );
+
+				try {
+					$this->gift_card_cancel_payment( $order, $gift_card_response );
+				} catch ( \Exception $exception ) {
+					$order->add_order_note(
+						sprintf(
+							/* translators: Placeholders: %1$s - transaction ID, %2$s - error message */
+							esc_html__( 'Square Gift Card payment (Transaction ID: %1$s) could not be cancelled automatically; please void it in the Square Dashboard. Error: %2$s', 'woocommerce-square' ),
+							$gift_card_response->get_transaction_id(),
+							esc_html( $exception->getMessage() )
+						)
+					);
+				}
+
+				try {
+					$cancel_payment = $this->get_api()->cancel_payment( $payment_method_response->get_transaction_id() );
+
+					if ( $cancel_payment && ! $cancel_payment->has_errors() ) {
+						$order->add_order_note(
+							sprintf(
+								/* translators: Placeholders: %1$s - payment gateway title, %2$s - transaction ID */
+								esc_html__( '%1$s payment cancelled (Transaction ID: %2$s)', 'woocommerce-square' ),
+								$this->get_method_title(),
+								$payment_method_response->get_transaction_id()
+							)
+						);
+
+						$this->delete_order_meta( $order, 'trans_id' );
+					}
+				} catch ( \Exception $exception ) {
+					$order->add_order_note(
+						sprintf(
+							/* translators: Placeholders: %1$s - payment gateway title, %2$s - transaction ID, %3$s - error message */
+							esc_html__( '%1$s payment (Transaction ID: %2$s) could not be cancelled automatically; please void it in the Square Dashboard. Error: %3$s', 'woocommerce-square' ),
+							$this->get_method_title(),
+							$payment_method_response->get_transaction_id(),
+							esc_html( $exception->getMessage() )
+						)
+					);
+				}
+
 				$this->update_order_meta( $order, 'charge_captured', 'no' );
-				return false;
+
+				Performance_Logger::end( 'handle_payment_response', $this->get_plugin(), true );
+				return $this->do_transaction_failed_result( $order, $response );
 			}
 		}
 
@@ -2177,6 +2233,7 @@ abstract class Payment_Gateway extends \WC_Payment_Gateway {
 				);
 
 				$order->add_order_note( $message );
+				$this->delete_order_meta( $order, 'gift_card_trans_id' );
 			}
 		}
 	}
@@ -3144,7 +3201,7 @@ abstract class Payment_Gateway extends \WC_Payment_Gateway {
 			$message .= ' ' . sprintf(
 				/* translators: Placeholders: %s - credit card expiry date */
 				esc_html__( '(expires %s)', 'woocommerce-square' ),
-				$order->payment->exp_month . '/' . substr( $order->payment->exp_year, -2 )
+				esc_html( $order->payment->exp_month . '/' . substr( $order->payment->exp_year, -2 ) )
 			);
 		}
 
