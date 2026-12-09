@@ -182,7 +182,8 @@ class Payment_Gateway_Helper {
 		} elseif ( '' === $type ) {
 			$name = esc_html_x( 'Account', 'payment method type', 'woocommerce-square' );
 		} else {
-			$name = ucwords( str_replace( '-', ' ', $type ) );
+			// An unknown type can be any text posted with the payment, so escape it like the known names above.
+			$name = esc_html( ucwords( str_replace( '-', ' ', $type ) ) );
 		}
 
 		/**

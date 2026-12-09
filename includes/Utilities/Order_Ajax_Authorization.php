@@ -87,6 +87,25 @@ final class Order_Ajax_Authorization {
 			return false;
 		}
 
+		return self::current_user_can_pay_for_order( $order );
+	}
+
+	/**
+	 * Whether the current user may pay for the given order.
+	 *
+	 * This is the rule WooCommerce applies before it shows the payment form of an order. WooCommerce itself hands
+	 * posted payment details to the gateway for anyone who submits the order key, so the gateways apply it as well.
+	 *
+	 * @since 5.5.5
+	 *
+	 * @param \WC_Order|false $order Order object or false.
+	 * @return bool
+	 */
+	public static function current_user_can_pay_for_order( $order ) {
+		if ( ! is_a( $order, \WC_Order::class ) ) {
+			return false;
+		}
+
 		$order_customer_id = (int) $order->get_user_id();
 
 		// Guest orders (user_id 0) only need a valid key.
