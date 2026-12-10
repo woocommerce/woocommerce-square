@@ -64,12 +64,33 @@ class Card_Prefetch_Test extends WP_UnitTestCase {
 		$token = $this->token();
 		$cold  = $this->handler->get_tokens( $this->user_id );
 		$this->assertSame( array( $token->get_id() => $token->get_id() ), get_transient( $this->key . '_ids' ) );
-		$this->assertFalse( wp_cache_get( $this->key, 'transient', false, $found ) );
-		$this->assertTrue( $found );
+		$this->assertFalse( get_transient( $this->key ) );
 		$warm = $this->handler->get_tokens( $this->user_id );
 		$this->assertInstanceOf( Square_Credit_Card_Payment_Token::class, $warm[ $token->get_id() ] );
 		$this->assertSame( wp_json_encode( $cold[ $token->get_id() ]->get_data() ), wp_json_encode( $warm[ $token->get_id() ]->get_data() ) );
 		$this->assertSame( array( 'enabled' => true ), $warm[ $token->get_id() ]->get_meta( 'custom' ) );
+	}
+
+	public function test_cache_hits_when_the_backend_stores_false_as_an_empty_string() {
+		$token       = $this->token();
+		$redis_false = static function ( $value ) {
+			return false === $value ? '' : $value;
+		};
+		$loads       = 0;
+		$count       = static function ( $tokens ) use ( &$loads ) {
+			++$loads;
+			return $tokens;
+		};
+		add_filter( 'pre_set_transient_' . $this->key, $redis_false );
+		add_filter( 'woocommerce_get_customer_payment_tokens', $count );
+		try {
+			$this->handler->get_tokens( $this->user_id );
+			$this->assertArrayHasKey( $token->get_id(), $this->handler->get_tokens( $this->user_id ) );
+			$this->assertSame( 1, $loads );
+		} finally {
+			remove_filter( 'woocommerce_get_customer_payment_tokens', $count );
+			remove_filter( 'pre_set_transient_' . $this->key, $redis_false );
+		}
 	}
 
 	public function test_legacy_clear_and_rollback_do_not_reuse_stale_ids() {
@@ -94,7 +115,6 @@ class Card_Prefetch_Test extends WP_UnitTestCase {
 		$token = $this->token();
 		$token->set_user_id( self::factory()->user->create() );
 		$token->save();
-		set_transient( $this->key, false, HOUR_IN_SECONDS );
 		set_transient( $this->key . '_ids', array( $token->get_id(), new \stdClass(), -1, 'invalid' ), HOUR_IN_SECONDS );
 		$this->assertSame( array(), $this->handler->get_tokens( $this->user_id ) );
 	}

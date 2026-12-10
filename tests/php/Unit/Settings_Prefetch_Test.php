@@ -68,8 +68,7 @@ class Settings_Prefetch_Test extends WP_UnitTestCase {
 		$json = get_transient( $this->key . '_json' );
 		$this->assertIsString( $json );
 		$this->assertSame( ApiHelper::serialize( array( $location ) ), $json );
-		$this->assertFalse( wp_cache_get( $this->key, 'transient', false, $found ) );
-		$this->assertTrue( $found );
+		$this->assertFalse( get_transient( $this->key ) );
 		$warm = $this->settings( array(), 0 )->get_locations();
 		$this->assertInstanceOf( Location::class, $warm[0] );
 		$this->assertInstanceOf( Address::class, $warm[0]->getAddress() );
@@ -77,15 +76,28 @@ class Settings_Prefetch_Test extends WP_UnitTestCase {
 		$this->assertSame( $json, ApiHelper::serialize( $warm ) );
 	}
 
-	public function test_legacy_invalidation_and_rollback_reject_stale_json() {
+	public function test_cache_hits_when_the_backend_stores_false_as_an_empty_string() {
+		$redis_false = static function ( $value ) {
+			return false === $value ? '' : $value;
+		};
+		add_filter( 'pre_set_transient_' . $this->key, $redis_false );
+		try {
+			$this->settings( array( $this->location() ), 1 )->get_locations();
+			$this->assertSame( 'Shop', $this->settings( array(), 0 )->get_locations()[0]->getName() );
+		} finally {
+			remove_filter( 'pre_set_transient_' . $this->key, $redis_false );
+		}
+	}
+
+	public function test_legacy_key_is_cleared_and_ignored() {
 		$old = $this->location();
-		$this->settings( array( $old ), 1 )->get_locations();
-		delete_transient( $this->key );
+		set_transient( $this->key, array( $old ), HOUR_IN_SECONDS );
 		$fresh = $this->location();
 		$fresh->setName( 'New shop' );
 		$this->assertSame( 'New shop', $this->settings( array( $fresh ), 1 )->get_locations()[0]->getName() );
+		$this->assertFalse( get_transient( $this->key ) );
 		set_transient( $this->key, array( $old ), HOUR_IN_SECONDS );
-		$this->assertSame( 'New shop', $this->settings( array( $fresh ), 1 )->get_locations()[0]->getName() );
+		$this->assertSame( 'New shop', $this->settings( array(), 0 )->get_locations()[0]->getName() );
 	}
 
 	public function test_empty_and_corrupt_payloads() {

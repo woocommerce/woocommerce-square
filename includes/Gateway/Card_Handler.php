@@ -97,28 +97,25 @@ class Card_Handler extends Payment_Gateway_Payment_Tokens_Handler {
 
 		if ( $transient_key ) {
 			if ( wp_using_ext_object_cache() ) {
-				$marker           = wp_cache_get( $transient_key, 'transient', false, $found );
 				$transient_tokens = false;
 
-				if ( $found && false === $marker ) {
-					$token_ids = get_transient( $transient_key . '_ids' );
+				$token_ids = get_transient( $transient_key . '_ids' );
 
-					if ( is_array( $token_ids ) ) {
-						$transient_tokens = array();
-						foreach ( $token_ids as $key => $token_id ) {
-							if ( ! is_numeric( $token_id ) || (int) $token_id < 1 ) {
-								continue;
-							}
+				if ( is_array( $token_ids ) ) {
+					$transient_tokens = array();
+					foreach ( $token_ids as $key => $token_id ) {
+						if ( ! is_numeric( $token_id ) || (int) $token_id < 1 ) {
+							continue;
+						}
 
-							try {
-								$token = new Square_Credit_Card_Payment_Token( $token_id );
-								if ( $token->get_user_id() === (int) $user_id && \WooCommerce\Square\Plugin::GATEWAY_ID === $token->get_gateway_id() ) {
-									$transient_tokens[ $key ] = $token;
-								}
-							} catch ( \Exception $exception ) {
-								// A saved token may have been deleted since the cache was populated.
-								continue;
+						try {
+							$token = new Square_Credit_Card_Payment_Token( $token_id );
+							if ( $token->get_user_id() === (int) $user_id && \WooCommerce\Square\Plugin::GATEWAY_ID === $token->get_gateway_id() ) {
+								$transient_tokens[ $key ] = $token;
 							}
+						} catch ( \Exception $exception ) {
+							// A saved token may have been deleted since the cache was populated.
+							continue;
 						}
 					}
 				}
@@ -202,8 +199,8 @@ class Card_Handler extends Payment_Gateway_Payment_Tokens_Handler {
 					$loaded_tokens
 				);
 				set_transient( $transient_key . '_ids', $token_ids, HOUR_IN_SECONDS );
-				// Keep the legacy key usable by old readers and existing invalidators.
-				set_transient( $transient_key, false, HOUR_IN_SECONDS );
+				// Old versions must see a miss, never a payload; this also drops pre-update object payloads.
+				delete_transient( $transient_key );
 			} else {
 				set_transient( $transient_key, $loaded_tokens, HOUR_IN_SECONDS );
 			}

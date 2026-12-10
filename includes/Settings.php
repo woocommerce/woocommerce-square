@@ -836,28 +836,25 @@ class Settings extends \WC_Settings_API {
 
 		if ( ! ( ( $this->is_admin_settings_screen() && 'update' !== $section ) || $force ) ) {
 			if ( wp_using_ext_object_cache() ) {
-				$marker          = wp_cache_get( $locations_transient_key, 'transient', false, $found );
 				$this->locations = false;
 
-				if ( $found && false === $marker ) {
-					$json = get_transient( $locations_transient_key . '_json' );
-					$data = is_string( $json ) ? json_decode( $json ) : null;
+				$json = get_transient( $locations_transient_key . '_json' );
+				$data = is_string( $json ) ? json_decode( $json ) : null;
 
-					if ( is_array( $data ) ) {
-						try {
-							$this->locations = array_map(
-								static function ( $location ) {
-									$location = \Square\ApiHelper::getJsonHelper()->mapClass( $location, \Square\Models\Location::class );
-									if ( ! $location instanceof \Square\Models\Location ) {
-										throw new \UnexpectedValueException( 'Invalid cached Square location.' );
-									}
-									return $location;
-								},
-								$data
-							);
-						} catch ( \Throwable $exception ) {
-							$this->locations = false;
-						}
+				if ( is_array( $data ) ) {
+					try {
+						$this->locations = array_map(
+							static function ( $location ) {
+								$location = \Square\ApiHelper::getJsonHelper()->mapClass( $location, \Square\Models\Location::class );
+								if ( ! $location instanceof \Square\Models\Location ) {
+									throw new \UnexpectedValueException( 'Invalid cached Square location.' );
+								}
+								return $location;
+							},
+							$data
+						);
+					} catch ( \Throwable $exception ) {
+						$this->locations = false;
 					}
 				}
 			} else {
@@ -879,8 +876,8 @@ class Settings extends \WC_Settings_API {
 				$this->locations = $this->get_plugin()->get_api( $this->get_access_token(), $this->is_sandbox() )->get_locations();
 				if ( wp_using_ext_object_cache() ) {
 					set_transient( $locations_transient_key . '_json', \Square\ApiHelper::serialize( $this->locations ), HOUR_IN_SECONDS );
-					// Old readers treat false as a miss; old invalidators delete this marker.
-					set_transient( $locations_transient_key, false, HOUR_IN_SECONDS );
+					// Old versions must see a miss, never a payload; this also drops pre-update object payloads.
+					delete_transient( $locations_transient_key );
 				} else {
 					set_transient( $locations_transient_key, $this->locations, HOUR_IN_SECONDS );
 				}
