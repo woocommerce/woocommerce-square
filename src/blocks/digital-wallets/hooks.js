@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from '@wordpress/element';
 import { useSelect } from '@wordpress/data';
+import { __ } from '@wordpress/i18n';
 
 import { getSquareServerData } from '../square-utils';
 import {
@@ -209,7 +210,7 @@ export function useGooglePay( payments, paymentRequest ) {
 					} );
 
 				setGooglePay( __googlePay );
-			} catch ( e ) {}
+			} catch {}
 		} )();
 	}, [ payments, paymentRequest ] );
 
@@ -237,7 +238,7 @@ export function useApplePay( payments, paymentRequest ) {
 				const __applePay = await payments.applePay( paymentRequest );
 
 				setApplePay( __applePay );
-			} catch ( e ) {}
+			} catch {}
 		} )();
 	}, [ payments, paymentRequest ] );
 
@@ -292,11 +293,29 @@ export function usePaymentProcessing(
 		() =>
 			onPaymentSetup( () => {
 				async function handlePaymentProcessing() {
+					const paymentStore = wp.data.select( 'wc/store/payment' );
+
+					/*
+					 * WooCommerce runs this for every payment method. Only handle it when the Square
+					 * wallet is the active express method, so other payment methods are not blocked.
+					 */
+					if (
+						! paymentStore.isExpressPaymentMethodActive() ||
+						paymentStore.getActivePaymentMethod() !==
+							'square-credit-card'
+					) {
+						return;
+					}
+
 					let response = { type: emitResponse.responseTypes.SUCCESS };
 
 					if ( ! tokenResultRef.current ) {
 						response = {
-							type: emitResponse.responseTypes.FAILURE,
+							type: emitResponse.responseTypes.FAIL,
+							message: __(
+								'Unable to process the payment. Please try again.',
+								'woocommerce-square'
+							),
 						};
 						return response;
 					}
@@ -395,27 +414,17 @@ export function usePaymentProcessing(
 						.select( 'wc/store/cart' )
 						.getNeedsShipping();
 
+					/*
+					 * Do not check shipping rates in the cart store here. The wallet sheet sets the address and
+					 * rate through its own request, so the store can still hold the rates for the old address.
+					 * Checkout validates the chosen shipping rate on the server.
+					 */
 					if ( needsShipping ) {
 						wp.data
 							.dispatch( 'wc/store/cart' )
 							.setShippingAddress(
 								response.meta.shippingAddress
 							);
-
-						const shippingRates = wp.data
-							.select( 'wc/store/cart' )
-							.getShippingRates();
-
-						if (
-							! shippingRates.some(
-								( shippingRatePackage ) =>
-									shippingRatePackage.shipping_rates.length
-							)
-						) {
-							response.type = emitResponse.responseTypes.FAILURE;
-
-							return response;
-						}
 					}
 
 					return response;
@@ -429,7 +438,7 @@ export function usePaymentProcessing(
 			tokenResult,
 			payments,
 			emitResponse.responseTypes.SUCCESS,
-			emitResponse.responseTypes.FAILURE,
+			emitResponse.responseTypes.FAIL,
 		]
 	);
 }
