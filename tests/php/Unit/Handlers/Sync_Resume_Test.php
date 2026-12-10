@@ -406,4 +406,78 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		$this->assertFalse( $this->next_resume() );
 		$this->assertSame( 'Sync failed. Please try again', $this->latest_record()->get_message() );
 	}
+
+	/** An error that retrying will not fix fails the sync at once and drops an earlier resume. */
+	public function test_a_permanent_error_fails_the_sync_without_resuming() {
+		$this->fail_sync( $this->create_full_sync( array( 'processed_product_ids' => array( 101 ) ) ) );
+		$this->assertNotFalse( $this->next_resume() );
+
+		$job = $this->create_full_sync(
+			array(
+				'resumed'               => true,
+				'processed_product_ids' => array( 101, 102 ),
+			)
+		);
+		wc_square()->get_background_job_handler()->fail_job( $job, '[ACCESS_TOKEN_REVOKED] The access token has been revoked.' );
+
+		$this->assertNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
+		$this->assertFalse( $this->next_resume() );
+		$this->assertSame( 'Sync failed. Please try again', $this->latest_record()->get_message() );
+	}
+
+	/** A permanent code anywhere in a multi-error message counts, but one inside a detail does not. */
+	public function test_only_a_leading_permanent_code_stops_the_resume() {
+		$job = $this->create_full_sync( array( 'processed_product_ids' => array( 101 ) ) );
+		wc_square()->get_background_job_handler()->fail_job( $job, '[RATE_LIMITED] Busy | [NOT_FOUND] Location missing.' );
+
+		$this->assertNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
+
+		$job = $this->create_full_sync( array( 'processed_product_ids' => array( 101 ) ) );
+		wc_square()->get_background_job_handler()->fail_job( $job, '[INTERNAL_SERVER_ERROR] Item "[NOT_FOUND] sale" failed.' );
+
+		$this->assertNotNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
+		$this->assertNotFalse( $this->next_resume() );
+	}
+
+	/** A step still running when the Clear Square Sync tool deletes its row does not schedule a resume. */
+	public function test_a_failure_after_the_row_was_cleared_does_not_resume() {
+		$job = $this->create_full_sync( array( 'processed_product_ids' => array( 101 ) ) );
+
+		wc_square()->get_background_job_handler()->clear_all_jobs();
+		$this->fail_sync( $job );
+
+		$this->assertNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
+		$this->assertFalse( $this->next_resume() );
+		$this->assertFalse( $this->latest_record() );
+	}
+
+	/** Disconnecting Square drops a pending resume, so it does not run after a reconnect. */
+	public function test_disconnecting_clears_a_pending_resume() {
+		$this->fail_sync( $this->create_full_sync( array( 'processed_product_ids' => array( 101 ) ) ) );
+		$this->assertNotFalse( $this->next_resume() );
+
+		wc_square()->get_connection_handler()->disconnect();
+
+		$this->assertNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
+		$this->assertFalse( $this->next_resume() );
+	}
+
+	/** A stalled full sync that will resume does not also ask the merchant to start a new sync. */
+	public function test_a_stalled_sync_that_resumes_does_not_show_the_recovery_notice() {
+		$handler = wc_square()->get_background_job_handler();
+		as_unschedule_all_actions( 'wc_square_job_runner' );
+		delete_option( 'wc_square_sync_auto_recovered_at' );
+
+		$job                   = $this->create_full_sync( array( 'processed_product_ids' => array( 101 ) ) );
+		$job->status           = 'processing';
+		$job->last_activity_at = time() - HOUR_IN_SECONDS;
+		$handler->update_job( $job );
+
+		$recover = new \ReflectionMethod( $handler, 'maybe_recover_stuck_sync' );
+		$recover->setAccessible( true );
+
+		$this->assertTrue( $recover->invoke( $handler ) );
+		$this->assertNotFalse( $this->next_resume() );
+		$this->assertFalse( get_option( 'wc_square_sync_auto_recovered_at' ) );
+	}
 }

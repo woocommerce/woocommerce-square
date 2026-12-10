@@ -21,6 +21,7 @@
 namespace WooCommerce\Square\Handlers;
 
 use WooCommerce\Square\Framework\Utilities\Background_Job_Handler;
+use WooCommerce\Square\Settings;
 use WooCommerce\Square\Sync\Job;
 use WooCommerce\Square\Sync\Records;
 use WooCommerce\Square\Sync\Interval_Polling;
@@ -42,6 +43,23 @@ defined( 'ABSPATH' ) || exit;
  * @since 2.0.0
  */
 class Background_Job extends Background_Job_Handler {
+
+	/**
+	 * Square error codes that stop a full sync at once instead of resuming it, because retrying
+	 * the same request will not fix them.
+	 *
+	 * @since x.x.x
+	 *
+	 * @var string[]
+	 */
+	const PERMANENT_SYNC_ERROR_CODES = array(
+		'UNAUTHORIZED',
+		'ACCESS_TOKEN_EXPIRED',
+		'ACCESS_TOKEN_REVOKED',
+		'INSUFFICIENT_SCOPES',
+		'FORBIDDEN',
+		'NOT_FOUND',
+	);
 
 
 	/**
@@ -250,6 +268,31 @@ class Background_Job extends Background_Job_Handler {
 
 
 	/**
+	 * Checks whether a sync job failed on a Square error that retrying will not fix.
+	 *
+	 * Only known permanent errors count, such as a revoked token or a missing location. Anything
+	 * else, including rate limits, server errors, timeouts and stalls, is treated as passing.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param \stdClass $job the failed job
+	 * @return bool
+	 */
+	protected function is_permanent_sync_failure( $job ) {
+
+		// API::do_post_parse_response_validation() builds the message as "[CODE] detail" per error,
+		// joined with " | ", so a code only ever appears at the start of a segment.
+		foreach ( explode( ' | ', (string) ( $job->failure_reason ?? '' ) ) as $segment ) {
+			if ( preg_match( '/^\[([A-Z][A-Z0-9_]*)\]/', trim( $segment ), $matches ) && in_array( $matches[1], self::PERMANENT_SYNC_ERROR_CODES, true ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+
+	/**
 	 * Handles actions after a sync job is complete.
 	 *
 	 * @since 2.0.0
@@ -290,7 +333,24 @@ class Background_Job extends Background_Job_Handler {
 		// A full sync pushing a WooCommerce catalog that stops partway resumes on its own, so the
 		// merchant is told how far it got rather than asked to try again. The email is held back until
 		// it gives up, so an unattended sync of a large catalog does not send one for every attempt.
-		if ( ! empty( $job->full_sync ) && 'woocommerce' === ( $job->system_of_record ?? '' ) ) {
+		$is_full_sync = ! empty( $job->full_sync ) && Settings::SYSTEM_OF_RECORD_WOOCOMMERCE === ( $job->system_of_record ?? '' );
+
+		// An error that will not fix itself, such as a revoked token, fails the sync now instead of
+		// retrying for over an hour. Any resume left from an earlier attempt is dropped with it.
+		// Checked before the row check below, because a bad token disconnects the plugin, which
+		// deletes every job row, and the merchant must still be told the sync failed.
+		if ( $is_full_sync && $this->is_permanent_sync_failure( $job ) ) {
+			wc_square()->get_sync_handler()->clear_sync_resume();
+			$is_full_sync = false;
+		}
+
+		if ( $is_full_sync ) {
+
+			// The Clear Square Sync tool deletes the row while a step may still be running. A failure
+			// from that step must not schedule a resume the merchant has just cleared.
+			if ( ! $this->job_exists( $job->id ?? '' ) ) {
+				return;
+			}
 
 			$state = wc_square()->get_sync_handler()->handle_full_sync_failure( $job );
 
@@ -651,8 +711,15 @@ class Background_Job extends Background_Job_Handler {
 		$this->unlock_process();
 		$this->clear_recovery_grace();
 
-		// Recorded so the admin notice can tell the merchant a stalled sync was stopped.
-		update_option( 'wc_square_sync_auto_recovered_at', time() );
+		// Recorded so the admin notice can tell the merchant a stalled sync was stopped. Skipped when
+		// job_failed() scheduled a resume for this job: asking the merchant to start a new sync would
+		// then throw away the progress the resume is about to continue from.
+		$resume   = wc_square()->get_sync_handler()->get_sync_resume_state();
+		$resuming = $resume && ( $resume['job_id'] ?? '' ) === $job->id && empty( $resume['needs_attention'] );
+
+		if ( ! $resuming ) {
+			update_option( 'wc_square_sync_auto_recovered_at', time() );
+		}
 
 		wc_square()->log( 'Auto-failed a stalled sync job (' . ( isset( $job->id ) ? $job->id : 'unknown' ) . '). The queue lock was released so the next sync can run.' );
 
