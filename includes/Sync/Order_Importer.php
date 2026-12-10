@@ -44,8 +44,19 @@ class Order_Importer {
 		$wc_status     = $wc_order->get_status();
 		$new_wc_status = Order_Mapper::map_square_state_to_wc_status( $square_state );
 		if ( $wc_status !== $new_wc_status ) {
-			// Check if status change is allowed.
-			if ( Order_Mapper::is_status_change_allowed( $wc_status, $new_wc_status ) ) {
+			// Never let the poll move an unpaid order into a paid status. Square reports OPEN for an order it has
+			// not captured, and OPEN maps to `processing`; only COMPLETED means Square considers the order paid.
+			if ( $this->would_mark_unpaid_order_as_paid( $wc_order, $new_wc_status, $square_state ) ) {
+				wc_square()->log(
+					sprintf(
+						'Skipped marking unpaid order %d as %s for Square state %s',
+						$wc_order->get_id(),
+						$new_wc_status,
+						$square_state
+					),
+					'sync'
+				);
+			} elseif ( Order_Mapper::is_status_change_allowed( $wc_status, $new_wc_status ) ) {
 				$wc_order->set_status( $new_wc_status );
 				$updates_made[] = sprintf( 'Status: %s → %s', $wc_status, $new_wc_status );
 
@@ -125,6 +136,24 @@ class Order_Importer {
 			'message' => 'No changes detected',
 			'changes' => array(),
 		);
+	}
+
+	/**
+	 * Whether applying the mapped status would mark an unpaid order as paid.
+	 *
+	 * The poll maps a Square order state to a WooCommerce status, but OPEN — the state Square reports for an order it
+	 * has not captured — maps to `processing`, a paid status. Only COMPLETED means Square considers the order fully
+	 * paid, so for any other state an unpaid order must stay as it is rather than be promoted to a paid status.
+	 *
+	 * @param \WC_Order $wc_order      the order being updated.
+	 * @param string    $new_wc_status the WooCommerce status mapped from the Square state.
+	 * @param string    $square_state  the Square order state.
+	 * @return bool
+	 */
+	private function would_mark_unpaid_order_as_paid( $wc_order, $new_wc_status, $square_state ) {
+		return 'COMPLETED' !== $square_state
+			&& ! $wc_order->is_paid()
+			&& in_array( $new_wc_status, wc_get_is_paid_statuses(), true );
 	}
 
 	/**

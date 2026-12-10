@@ -414,8 +414,17 @@ class Cash_App_Pay_Gateway extends Payment_Gateway {
 	 *
 	 * @param int|\WC_Order $order_id order ID or object
 	 * @return \WC_Order
+	 * @throws \Exception if payment details are posted by someone who may not pay for the order
 	 */
 	public function get_order( $order_id ) {
+		// Posted payment details are charged as the Square customer of the order's user, so they are only accepted from
+		// someone who may pay for the order.
+		if ( Square_Helper::get_post( 'wc-' . $this->get_id_dasherized() . '-payment-nonce' ) || $this->is_gift_card_applied() ) {
+			if ( ! Order_Ajax_Authorization::current_user_can_pay_for_order( is_numeric( $order_id ) ? wc_get_order( $order_id ) : $order_id ) ) {
+				throw new \Exception( Order_Ajax_Authorization::get_invalid_order_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- already escaped in get_invalid_order_message()
+			}
+		}
+
 		$order = parent::get_order( $order_id );
 
 		$order->payment->nonce = new \stdClass();
@@ -1019,7 +1028,9 @@ class Cash_App_Pay_Gateway extends Payment_Gateway {
 				 */
 				$held_order_status = apply_filters( 'wc_' . $this->get_id() . '_held_order_status', 'on-hold', $order, null );
 
-				if ( $order->has_status( $held_order_status ) ) {
+				$is_held = $order->has_status( $held_order_status );
+
+				if ( $is_held ) {
 
 					/**
 					 * Although `wc_reduce_stock_levels` accepts $order, it's necessary to pass
@@ -1050,7 +1061,7 @@ class Cash_App_Pay_Gateway extends Payment_Gateway {
 				do_action( 'wc_payment_gateway_' . $this->get_id() . '_payment_processed', $order, $this );
 
 				// To create/activate/load a gift card, a payment must be in COMPLETE state.
-				if ( $this->perform_charge( $order ) ) {
+				if ( $this->perform_charge( $order ) && ! $is_held ) {
 					$gift_card_purchase_type = Order::get_gift_card_purchase_type( $order );
 					if ( 'new' === $gift_card_purchase_type ) {
 						$this->create_gift_card( $order );
@@ -1142,8 +1153,9 @@ class Cash_App_Pay_Gateway extends Payment_Gateway {
 				$order->unique_transaction_ref = $this->get_order_with_unique_transaction_ref( $order );
 			}
 
-			// Charge/Authorize the order.
-			if ( $this->perform_charge( $order ) && self::CHARGE_TYPE_PARTIAL !== $this->get_charge_type() ) {
+			// Charge/Authorize the order. Authorize only for a real split (partial_total is set by do_transaction after
+			// it verifies a gift card split), not from the posted charge type, which a shopper can send on an ordinary payment.
+			if ( $this->perform_charge( $order ) && ! isset( $order->payment->partial_total ) ) {
 				$response = $this->get_api()->cash_app_pay_charge( $order );
 			} else {
 				$response = $this->get_api()->cash_app_pay_authorization( $order );

@@ -46,6 +46,16 @@ class Response extends \WooCommerce\Square\API\Response implements Payment_Gatew
 	const STATUS_AUTHORIZED = 'AUTHORIZED';
 
 	/**
+	 * The transaction has been canceled.
+	 */
+	const STATUS_CANCELED = 'CANCELED';
+
+	/**
+	 * The transaction has failed.
+	 */
+	const STATUS_FAILED = 'FAILED';
+
+	/**
 	 * Determines if the transaction was approved.
 	 *
 	 * @since 2.0.0

@@ -2,9 +2,9 @@
 Contributors: woocommerce, automattic
 Tags: credit card, square, woocommerce, inventory sync
 Requires at least: 6.9
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 5.5.2
+Stable tag: 5.5.5
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -72,6 +72,29 @@ If you get stuck, you can ask for help in the [Plugin Forum](https://wordpress.o
 
 == Changelog ==
 
+= 5.5.5 - 2026-12-08 =
+* Fix - Improve the display of card payment details in order notes.
+* Fix - Improve billing details handling on the order payment page.
+* Fix - Improve how products are added to the cart from the express payment buttons.
+* Fix - Improve how checkout payments, split payments, and order fulfillment sync handle orders that are not fully captured.
+* Fix - Improve payment processing on the pay-for-order page.
+* Fix - Improve how order status is set from the Square payment result, and show the payment status in the order note when an order is put on hold.
+* Dev - Bump WordPress "tested up to" version 7.2.
+* Dev - Update development dependencies to patch a security advisory.
+
+= 5.5.4 - 2026-12-02 =
+* Fix - Hardened validation of the product quantity when adding to the cart with a Digital Wallet on the product page.
+* Fix - Hardened validation of very large order totals at checkout.
+
+= 5.5.3 - 2026-11-04 =
+* Fix - Stores with product sync disabled no longer run a slow database query on every page load and API request.
+* Fix - Product sync no longer fails when Square temporarily locks the catalog while processing a previous write. The affected step is retried after a short pause without consuming the rate-limit retry attempts.
+* Fix - Products added to the cart no longer disappear a few seconds later when Square inventory sync is enabled.
+* Fix - Prevent the Square credit card field from rendering twice on the classic checkout when the checkout updates while the card form is loading.
+* Dev - Update the subscription E2E tests to create subscription products the WooCommerce Subscriptions 9.0 way.
+* Dev - Bump WooCommerce "tested up to" version 11.3.
+* Dev - Bump WooCommerce minimum supported version to 11.1.
+
 = 5.5.2 - 2026-10-15 =
 * Fix - Prevent duplicate Square items and categories when a failed sync batch is retried item by item, and stop saving temporary Square IDs on products.
 * Fix - Checkout with a Square credit card or Cash App Pay no longer fails with a "value too low" error when a WooCommerce gift card covers more than the order subtotal but less than the order total. The remaining balance is now charged.
@@ -100,6 +123,10 @@ If you get stuck, you can ask for help in the [Plugin Forum](https://wordpress.o
 * Dev - Bump WooCommerce "tested up to" version 11.1.
 * Dev - Bump WooCommerce minimum supported version to 10.9.
 * Dev - Update PHP_CodeSniffer to 3.13.6 and WooCommerce Sniffs to 1.0.1.
+
+= 5.4.4 - 2026-12-02 =
+* Fix - Hardened validation of the product quantity when adding to the cart with a Digital Wallet on the product page.
+* Fix - Hardened validation of very large order totals at checkout.
 
 = 5.4.3 - 2026-08-06 =
 * Fix - Hardened validation of guest billing details submitted on the order payment page.
