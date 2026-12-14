@@ -9,6 +9,10 @@ wp-env run tests-cli wp rewrite structure '/%postname%/' --hard
 # Activate the storefront theme.
 wp-env run tests-cli wp theme activate storefront
 
+# Make sure the plugins the tests rely on are active (wp-env does not always leave them active).
+wp-env run tests-cli wp plugin activate email-log woocommerce-subscriptions woocommerce-pre-orders
+wp-env run tests-cli wp plugin list --fields=name,status,version
+
 # Enable the Square gateway.
 wp-env run tests-cli wp wc payment_gateway update square_credit_card --user=1 --enabled=1
 wp-env run tests-cli wp transient delete --all
