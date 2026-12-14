@@ -16,6 +16,27 @@ defined( 'ABSPATH' ) || exit;
 class Create_Payment extends \WooCommerce\Square\Gateway\API\Response implements Payment_Gateway_API_Authorization_Response {
 
 	/**
+	 * Determines if the payment was approved.
+	 *
+	 * Square can answer without errors for a payment that has been canceled or has failed.
+	 *
+	 * @since 5.5.5
+	 *
+	 * @return bool
+	 */
+	public function transaction_approved() {
+
+		$approved = parent::transaction_approved();
+
+		if ( $this->get_payment() ) {
+			$approved = ! in_array( $this->get_payment()->getStatus(), array( self::STATUS_CANCELED, self::STATUS_FAILED ), true );
+		}
+
+		return $approved;
+	}
+
+
+	/**
 	 * Determines if the charge was held.
 	 *
 	 * @since 2.2.0
@@ -26,19 +47,33 @@ class Create_Payment extends \WooCommerce\Square\Gateway\API\Response implements
 
 		$held = parent::transaction_held();
 
-		// ensure the tender is CAPTURED
+		// Funds are captured only when the payment itself is COMPLETED, whatever its source:
+		// APPROVED is an authorization (card or wallet), PENDING (e.g. a bank transfer) can still fail.
 		if ( $this->get_payment() ) {
-			// Check if the card or wallet is AUTHORIZED (WALLET is for Cash App payments).
-			$card_details   = $this->get_payment()->getCardDetails();
-			$wallet_details = $this->get_payment()->getWalletDetails();
-			if ( ! empty( $card_details ) ) {
-				$held = self::STATUS_AUTHORIZED === $card_details->getStatus();
-			} elseif ( ! empty( $wallet_details ) ) {
-				$held = self::STATUS_AUTHORIZED === $wallet_details->getStatus();
-			}
+			$held = $this->transaction_approved() && self::STATUS_COMPLETED !== $this->get_payment()->getStatus();
 		}
 
 		return $held;
+	}
+
+
+	/**
+	 * Gets the response status message.
+	 *
+	 * For a payment that Square has not completed, this is the reason the transaction is held or failed.
+	 *
+	 * @since 5.5.5
+	 *
+	 * @return string
+	 */
+	public function get_status_message() {
+
+		if ( $this->get_payment() && self::STATUS_COMPLETED !== $this->get_payment()->getStatus() ) {
+			/* translators: Placeholders: %s - Square payment status, e.g. PENDING */
+			return sprintf( esc_html__( 'Square payment status: %s', 'woocommerce-square' ), esc_html( $this->get_payment()->getStatus() ) );
+		}
+
+		return parent::get_status_message();
 	}
 
 

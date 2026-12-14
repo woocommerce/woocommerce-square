@@ -183,8 +183,9 @@ test.describe('Cash App Pay Tests @cashapp', () => {
 			.locator('#wc-square-cash-app')
 			.getByTestId('cap-btn');
 		await expect(button).toBeVisible();
-		await expect(button).toHaveClass(/rounded-md/);
-		await expect(button).toHaveClass(/bg-black/);
+		// Square's Cash App Pay kit renders these classes, not this plugin.
+		await expect(button).toHaveClass(/rounded-lg/);
+		await expect(button).toHaveClass(/bg-\[#101010\]/);
 
 		// Confirm button styles on block-checkout page.
 		await visitCheckout(page, true);
@@ -197,8 +198,9 @@ test.describe('Cash App Pay Tests @cashapp', () => {
 			.locator('#wc-square-cash-app-pay')
 			.getByTestId('cap-btn');
 		await expect(buttonBlock).toBeVisible();
-		await expect(buttonBlock).toHaveClass(/rounded-md/);
-		await expect(buttonBlock).toHaveClass(/bg-black/);
+		// Same Square kit classes as on classic checkout above.
+		await expect(buttonBlock).toHaveClass(/rounded-lg/);
+		await expect(buttonBlock).toHaveClass(/bg-\[#101010\]/);
 	});
 
 	test('Cash App Pay should be only available for US based sellers - @foundational', async ({
@@ -350,7 +352,14 @@ test.describe('Cash App Pay Tests @cashapp', () => {
 			await selectPaymentMethod(page, 'square_cash_app_pay', true);
 			// Decline transcation once.
 			await placeCashAppPayOrder(page, true, true);
-			await page.waitForLoadState('networkidle');
+			// Declining returns to the checkout, which rebuilds the Cash App Pay button.
+			await expect(
+				page.locator('#wc-square-cash-app-pay').getByTestId('cap-btn')
+			).toBeVisible();
+			await page
+				.locator('.wc-block-components-loading-mask')
+				.first()
+				.waitFor({ state: 'detached' });
 			const orderId = await placeCashAppPayOrder(page, true);
 
 			await gotoOrderEditPage(page, orderId);
