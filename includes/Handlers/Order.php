@@ -54,11 +54,16 @@ class Order {
 	const INVENTORY_BASELINE_META_KEY = '_wc_square_inventory_baseline';
 
 	/**
-	 * Product meta holding the net stock change that has not reached Square yet.
+	 * Product meta holding the stock changes that have not reached Square yet, one row per change.
 	 *
 	 * A change is held here instead of being guessed when Square's inventory history could not be
-	 * read. The resolve action sends it later, and later orders for the same product add to it until
-	 * then so changes reach Square in order.
+	 * read. The resolve action sends it later, and later orders and refunds from other gateways for
+	 * the same product are held behind it until then.
+	 *
+	 * Each row is added with its own insert and removed by its meta ID once handled, so concurrent
+	 * requests never overwrite each other's changes. A row stores the change (`qty`), the time it
+	 * was held (`at`, a Unix timestamp with microseconds) and the location and Square variation it
+	 * was held for (`object`, in the format of the baseline meta).
 	 *
 	 * @since x.x.x
 	 *
@@ -78,27 +83,40 @@ class Order {
 	const RESOLVE_INVENTORY_BASELINE_HOOK = 'wc_square_resolve_inventory_baseline';
 
 	/**
-	 * Product meta holding the time, in RFC 3339 UTC, a pending inventory change was first deferred.
-	 *
-	 * Used to detect an absolute count that reached Square after the change was held.
-	 *
-	 * @since x.x.x
-	 *
-	 * @var string
-	 */
-	const PENDING_INVENTORY_SINCE_META_KEY = '_wc_square_inventory_pending_since';
-
-	/**
 	 * Delay, in seconds, before a pending inventory change is retried after Square could not be reached.
 	 *
-	 * Retries never stop, so a product with no further orders still reaches Square once it is
-	 * reachable again.
+	 * Retries continue until Square answers, so a product with no further orders still reaches
+	 * Square once it is reachable again. They stop when Square rejects the change itself, see
+	 * PERMANENT_INVENTORY_ERROR_CODES.
 	 *
 	 * @since x.x.x
 	 *
 	 * @var int
 	 */
 	const PENDING_INVENTORY_RETRY_DELAY = 15 * MINUTE_IN_SECONDS;
+
+	/**
+	 * Square error codes that stop the retries of a pending inventory change.
+	 *
+	 * Retrying the same change will not fix these, for example a variation deleted in Square.
+	 *
+	 * @since x.x.x
+	 *
+	 * @var string[]
+	 */
+	const PERMANENT_INVENTORY_ERROR_CODES = array( 'NOT_FOUND', 'INVALID_VALUE' );
+
+	/**
+	 * Seconds subtracted from the oldest held change when asking Square for newer counts.
+	 *
+	 * Square filters by its own update time, so a margin keeps a count from a slightly different
+	 * clock in the answer. The exact comparison then uses the count's occurred_at time.
+	 *
+	 * @since x.x.x
+	 *
+	 * @var int
+	 */
+	const PHYSICAL_COUNT_LOOKUP_MARGIN = 5 * MINUTE_IN_SECONDS;
 
 	/**
 	 * Array of previous stock values.
@@ -143,6 +161,9 @@ class Order {
 
 		// A duplicated product must not inherit the inventory bookkeeping of the original.
 		add_filter( 'woocommerce_duplicate_product_exclude_meta', array( $this, 'exclude_inventory_meta_from_duplicate' ) );
+
+		// Held changes stay on the product; the next order or refund for it schedules the action again.
+		add_action( 'wc_square_deactivated', array( $this, 'unschedule_pending_inventory_adjustments' ) );
 
 		// ADD hooks to restore stock for pending and cancelled order status.
 		add_action( 'woocommerce_order_status_cancelled', array( $this, 'maybe_sync_inventory_for_stock_increase' ), 1 );
@@ -478,10 +499,10 @@ class Order {
 				continue;
 			}
 
-			// An earlier change is still waiting to be sent. Queue behind it, so changes reach
-			// Square in order and the deferred action settles the baseline once for all of them.
-			if ( 0 !== self::get_pending_inventory_adjustment( $product_id ) ) {
-				self::defer_inventory_adjustment( $product_id, $adjustment );
+			// An earlier change is still waiting to be sent. Hold this one behind it, so the
+			// deferred action settles the baseline once for all of them.
+			if ( self::has_pending_inventory_changes( $product_id ) ) {
+				self::defer_inventory_adjustment( $product_id, $square_id, $adjustment );
 				$deferred[] = $product_id;
 				continue;
 			}
@@ -516,7 +537,7 @@ class Order {
 			} elseif ( null === $with_history ) {
 				// Square could not be asked. An adjustment would drift if Square has never counted
 				// the item, so hold the change until it can be asked.
-				self::defer_inventory_adjustment( $product_id, $item['adjustment'] );
+				self::defer_inventory_adjustment( $product_id, $square_id, $item['adjustment'] );
 				$deferred[]    = $product_id;
 				$history_error = true;
 				continue;
@@ -579,21 +600,26 @@ class Order {
 	}
 
 	/**
-	 * Sends a product's pending inventory change once Square can say whether it holds a count.
+	 * Sends a product's pending inventory changes once Square can say whether it holds a count.
 	 *
 	 * Runs from Action Scheduler, outside checkout. A product Square has never counted receives
-	 * WooCommerce's current quantity as an absolute count, which already reflects every pending
-	 * sale; otherwise the pending net change is sent as an adjustment. When an absolute count reached
-	 * Square after the change was deferred (a sync push, or a count entered in Square), that count
-	 * already reflects the pending change, so it is dropped instead of applied twice. Failures are
-	 * retried every 15 minutes until Square answers.
+	 * WooCommerce's current quantity as an absolute count, which already reflects every held sale;
+	 * otherwise the net held change is sent as an adjustment. A change held before an absolute count
+	 * reached Square (a sync push, or a count entered in Square) is already reflected in that count,
+	 * so it is dropped instead of applied twice. Changes held after that count are still sent.
+	 *
+	 * Only the rows this run handled are deleted, by meta ID, so a change an order holds while this
+	 * runs stays in place and is sent by the next run.
 	 *
 	 * Order of decisions:
-	 * 1. Nothing pending, or the product is no longer synced: clear and stop.
-	 * 2. A newer absolute count exists in Square: drop the pending change.
-	 * 3. Baseline known: send the pending change as an adjustment.
-	 * 4. Otherwise ask Square's history: adjustment if it has history, absolute count if never counted.
-	 * Any Square failure along the way schedules a retry and keeps the pending change.
+	 * 1. Nothing held: stop.
+	 * 2. The product is no longer synced, or Square is disconnected: drop every held change.
+	 * 3. Changes held for another location or Square variation: drop those.
+	 * 4. A newer absolute count exists in Square: drop the changes held before it.
+	 * 5. Baseline known: send the net change as an adjustment.
+	 * 6. Otherwise ask Square's history: adjustment if it has history, absolute count if never counted.
+	 * A Square failure along the way schedules a retry and keeps the changes, unless Square rejected
+	 * the change itself.
 	 *
 	 * @internal
 	 *
@@ -604,51 +630,86 @@ class Order {
 	public function resolve_pending_inventory_adjustment( $product_id ) {
 
 		$product_id = absint( $product_id );
-		$pending    = self::get_pending_inventory_adjustment( $product_id );
+		$rows       = self::get_pending_inventory_changes( $product_id );
 
-		if ( 0 === $pending ) {
-			self::clear_pending_inventory_adjustment( $product_id );
+		if ( ! $rows ) {
 			return;
 		}
 
-		// The product, and so the quantity an absolute count would send, is loaded after the pending
-		// change is read. An order landing in between is then counted in both and sent once more as
-		// an adjustment; the window is the length of one meta read, and the alternative order loses
-		// that sale instead.
 		$product   = wc_get_product( $product_id );
 		$square_id = $product ? Product::get_square_item_variation_id( $product_id, false ) : null;
+		$settings  = wc_square()->get_settings_handler();
 
 		if (
 			! $product instanceof \WC_Product ||
 			! $square_id ||
-			! wc_square()->get_settings_handler()->is_inventory_sync_enabled() ||
+			! $settings->is_connected() ||
+			! $settings->is_inventory_sync_enabled() ||
 			! Product::is_synced_with_square( $product )
 		) {
-			wc_square()->log( sprintf( 'Dropped a pending Square inventory change for product #%d: the product is no longer synced with Square.', $product_id ) );
-			self::clear_pending_inventory_adjustment( $product_id );
+			wc_square()->log( sprintf( 'Dropped the pending Square inventory changes for product #%d: the product is no longer synced with Square, or Square is disconnected.', $product_id ) );
+			self::delete_pending_inventory_changes( $rows );
 			return;
 		}
 
-		// An absolute count pushed after the change was held, for example by a product sync, already
-		// reflects the held sales. Check for one first, or the change would be applied twice.
-		$pending_since = self::get_pending_inventory_since( $product_id );
-		$superseded    = self::has_physical_count_since( $square_id, $pending_since );
+		// A change held for another location or Square variation cannot be replayed against the
+		// current one: it would adjust stock it never belonged to.
+		$object = self::get_inventory_baseline_value( $square_id );
+		$stale  = array_filter(
+			$rows,
+			function ( $row ) use ( $object ) {
+				return $row['object'] !== $object;
+			}
+		);
 
-		if ( null === $superseded ) {
+		if ( $stale ) {
+			wc_square()->log( sprintf( 'Dropped %1$d pending Square inventory change(s) for product #%2$d: the product is now linked to another Square location or variation.', count( $stale ), $product_id ) );
+			self::delete_pending_inventory_changes( $stale );
+			$rows = array_values( array_diff_key( $rows, $stale ) );
+
+			if ( ! $rows ) {
+				return;
+			}
+		}
+
+		// An absolute count that reached Square after a change was held already reflects that
+		// change. Check first, or the change would be applied twice.
+		$count_at = self::get_latest_physical_count_time( $square_id, min( wp_list_pluck( $rows, 'at' ) ) );
+
+		if ( null === $count_at ) {
 			self::retry_pending_inventory_adjustment( $product_id, 'inventory history unavailable' );
 			return;
 		}
 
-		$counted          = false;
-		$inventory_change = null;
+		if ( false !== $count_at ) {
 
-		if ( $superseded ) {
-			// Square already holds a count taken after these changes, so it has a baseline and
-			// the count reflects them. Sending the changes now would apply them twice.
+			// Square holds a count, so later changes can adjust from it.
 			self::mark_inventory_baseline( $product_id, $square_id );
-			wc_square()->log( sprintf( 'Dropped a pending Square inventory change of %1$d for product #%2$d: Square received a newer absolute count.', $pending, $product_id ) );
-		} elseif ( self::has_inventory_baseline( $product_id, $square_id ) ) {
-			$inventory_change = Product::get_inventory_change_adjustment_type( $product, $pending );
+
+			$covered = array_filter(
+				$rows,
+				function ( $row ) use ( $count_at ) {
+					return $row['at'] <= $count_at;
+				}
+			);
+
+			if ( $covered ) {
+				wc_square()->log( sprintf( 'Dropped a pending Square inventory change of %1$d for product #%2$d: Square received a newer absolute count.', array_sum( wp_list_pluck( $covered, 'qty' ) ), $product_id ) );
+				self::delete_pending_inventory_changes( $covered );
+				$rows = array_values( array_diff_key( $rows, $covered ) );
+
+				if ( ! $rows ) {
+					return;
+				}
+			}
+		}
+
+		$net              = array_sum( wp_list_pluck( $rows, 'qty' ) );
+		$inventory_change = null;
+		$counted_at       = null;
+
+		if ( self::has_inventory_baseline( $product_id, $square_id ) ) {
+			$inventory_change = Product::get_inventory_change_adjustment_type( $product, $net );
 		} else {
 			$with_history = Helper::get_catalog_objects_with_inventory_history( array( $square_id ) );
 
@@ -659,11 +720,14 @@ class Order {
 
 			if ( in_array( $square_id, $with_history, true ) ) {
 				self::mark_inventory_baseline( $product_id, $square_id );
-				$inventory_change = Product::get_inventory_change_adjustment_type( $product, $pending );
+				$inventory_change = Product::get_inventory_change_adjustment_type( $product, $net );
 			} else {
-				// Never counted: WooCommerce's current quantity already includes every held sale.
-				$inventory_change = Product::get_inventory_change_physical_count_type( $product );
-				$counted          = true;
+				// Never counted: WooCommerce's quantity already includes every change held until it is
+				// read. Read it fresh, and note when, so only the changes it includes are removed.
+				$counted_at = microtime( true );
+				wp_cache_delete( $product_id, 'post_meta' );
+				$product          = wc_get_product( $product_id );
+				$inventory_change = $product ? Product::get_inventory_change_physical_count_type( $product ) : null;
 			}
 		}
 
@@ -672,46 +736,56 @@ class Order {
 				$idempotency_key = wc_square()->get_idempotency_key( md5( serialize( $inventory_change ) ) . '_change_inventory' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize
 				wc_square()->get_api()->batch_change_inventory( $idempotency_key, array( $inventory_change ) );
 			} catch ( \Exception $exception ) {
+
+				if ( self::is_permanent_inventory_error( $exception ) ) {
+					wc_square()->log( sprintf( 'Stopped retrying the pending Square inventory changes for product #%1$d: Square rejected them (%2$s).', $product_id, $exception->getMessage() ) );
+					self::delete_pending_inventory_changes( $rows );
+					return;
+				}
+
 				self::retry_pending_inventory_adjustment( $product_id, $exception->getMessage() );
 				return;
 			}
 
-			if ( $counted ) {
+			if ( null !== $counted_at ) {
 				self::mark_inventory_baseline( $product_id, $square_id );
 			}
 		}
 
-		// Subtract what was handled rather than deleting, so a change staged by an order while this
-		// ran is kept and sent next.
-		$remaining = self::get_pending_inventory_adjustment( $product_id ) - $pending;
-
-		if ( 0 === $remaining ) {
-			self::clear_pending_inventory_adjustment( $product_id );
-			return;
+		if ( null !== $counted_at ) {
+			// The absolute count includes every change held before the quantity was read, including
+			// any an order added during this run.
+			$rows = array_filter(
+				self::get_pending_inventory_changes( $product_id ),
+				function ( $row ) use ( $counted_at, $object ) {
+					return $row['at'] <= $counted_at && $row['object'] === $object;
+				}
+			);
 		}
 
-		update_post_meta( $product_id, self::PENDING_INVENTORY_ADJUSTMENT_META_KEY, $remaining );
-		update_post_meta( $product_id, self::PENDING_INVENTORY_SINCE_META_KEY, gmdate( 'Y-m-d\TH:i:s\Z' ) );
-		self::schedule_pending_inventory_adjustment( $product_id );
+		self::delete_pending_inventory_changes( $rows );
+
+		// A change held while this ran is still in place. Send it next.
+		if ( self::has_pending_inventory_changes( $product_id ) ) {
+			self::schedule_pending_inventory_adjustment( $product_id );
+		}
 	}
 
 	/**
-	 * Checks whether Square received an absolute count for an object after a given time.
+	 * Gets the time of the newest absolute count Square received for an object after a given time.
 	 *
-	 * Reads only PHYSICAL_COUNT changes updated after the given time, so the answer is one small
-	 * page regardless of how busy the item is.
+	 * Reads only PHYSICAL_COUNT changes, so the answer is one small page regardless of how busy the
+	 * item is. Uses the count's occurred_at time: the plugin sets it from the same server clock that
+	 * timestamps held changes, so the two compare reliably.
 	 *
 	 * @since x.x.x
 	 *
 	 * @param string $square_id Square catalog object (variation) ID.
-	 * @param string $since     RFC 3339 time; empty means no time is known, which is treated as no count.
-	 * @return bool|null True or false, or null when Square could not be asked.
+	 * @param float  $since     Unix timestamp of the oldest held change.
+	 * @return float|false|null Unix timestamp of the newest count, false when there is none, or null
+	 *                          when Square could not be asked.
 	 */
-	private static function has_physical_count_since( $square_id, $since ) {
-
-		if ( ! $since ) {
-			return false;
-		}
+	private static function get_latest_physical_count_time( $square_id, $since ) {
 
 		try {
 			$response = wc_square()->get_api()->batch_retrieve_inventory_changes(
@@ -719,7 +793,7 @@ class Order {
 					'catalog_object_ids' => array( $square_id ),
 					'location_ids'       => array( wc_square()->get_settings_handler()->get_location_id() ),
 					'types'              => array( 'PHYSICAL_COUNT' ),
-					'updated_after'      => $since,
+					'updated_after'      => gmdate( 'Y-m-d\TH:i:s\Z', (int) floor( $since ) - self::PHYSICAL_COUNT_LOOKUP_MARGIN ),
 				)
 			);
 		} catch ( \Exception $exception ) {
@@ -734,15 +808,26 @@ class Order {
 			return null;
 		}
 
+		$latest = false;
+
 		// Match the object id rather than trusting a non-empty response: Square drops the object
 		// filter when the object does not exist and answers for the whole location.
 		foreach ( is_array( $data->getChanges() ) ? $data->getChanges() : array() as $change ) {
-			if ( $change->getPhysicalCount() && $square_id === $change->getPhysicalCount()->getCatalogObjectId() ) {
-				return true;
+
+			$count = $change->getPhysicalCount();
+
+			if ( ! $count || $square_id !== $count->getCatalogObjectId() ) {
+				continue;
+			}
+
+			$occurred_at = strtotime( (string) $count->getOccurredAt() );
+
+			if ( $occurred_at && ( false === $latest || $occurred_at > $latest ) ) {
+				$latest = (float) $occurred_at;
 			}
 		}
 
-		return false;
+		return $latest;
 	}
 
 	/**
@@ -786,74 +871,124 @@ class Order {
 	}
 
 	/**
-	 * Gets the net stock change waiting to be sent to Square for a product.
+	 * Gets the stock changes held for a product, oldest first.
+	 *
+	 * Read from the database, not the meta cache: a checkout and the resolve action run in separate
+	 * requests, and each must see the rows the other added or removed since its cache was filled.
 	 *
 	 * @since x.x.x
 	 *
 	 * @param int $product_id WooCommerce product ID.
-	 * @return int Net pending change, 0 when nothing is pending.
+	 * @return array[] Rows with `mid` (meta ID), `qty`, `at` and `object`.
 	 */
-	private static function get_pending_inventory_adjustment( $product_id ) {
-		return (int) get_post_meta( $product_id, self::PENDING_INVENTORY_ADJUSTMENT_META_KEY, true );
+	private static function get_pending_inventory_changes( $product_id ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$results = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT meta_id, meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC",
+				$product_id,
+				self::PENDING_INVENTORY_ADJUSTMENT_META_KEY
+			)
+		);
+
+		$rows = array();
+
+		foreach ( (array) $results as $result ) {
+
+			$value = maybe_unserialize( $result->meta_value );
+
+			$rows[] = array(
+				'mid'    => (int) $result->meta_id,
+				'qty'    => (int) ( $value['qty'] ?? 0 ),
+				'at'     => (float) ( $value['at'] ?? 0 ),
+				'object' => (string) ( $value['object'] ?? '' ),
+			);
+		}
+
+		return $rows;
 	}
 
 	/**
-	 * Gets the time a product's pending change was first deferred.
+	 * Checks whether a product has stock changes waiting to be sent to Square.
 	 *
 	 * @since x.x.x
 	 *
 	 * @param int $product_id WooCommerce product ID.
-	 * @return string RFC 3339 time, or empty when unknown.
+	 * @return bool
 	 */
-	private static function get_pending_inventory_since( $product_id ) {
-		return (string) get_post_meta( $product_id, self::PENDING_INVENTORY_SINCE_META_KEY, true );
+	private static function has_pending_inventory_changes( $product_id ) {
+		return (bool) self::get_pending_inventory_changes( $product_id );
 	}
 
 	/**
-	 * Adds a stock change to the product's pending change and makes sure a resolve action is queued.
+	 * Holds a stock change for the product and makes sure a resolve action is queued.
 	 *
 	 * The single entry point for holding a change: used when the history lookup fails, and for
-	 * orders that arrive while an earlier change is still held.
+	 * orders and refunds that arrive while an earlier change is still held. Each call adds its own
+	 * row, so two requests holding a change at once never overwrite each other.
 	 *
 	 * @since x.x.x
 	 *
-	 * @param int $product_id WooCommerce product ID.
-	 * @param int $adjustment Stock change, negative for a decrease.
+	 * @param int    $product_id WooCommerce product ID.
+	 * @param string $square_id  Square catalog object (variation) ID the change belongs to.
+	 * @param int    $adjustment Stock change, negative for a decrease.
 	 */
-	private static function defer_inventory_adjustment( $product_id, $adjustment ) {
+	private static function defer_inventory_adjustment( $product_id, $square_id, $adjustment ) {
 
-		$previous = self::get_pending_inventory_adjustment( $product_id );
-		$pending  = $previous + (int) $adjustment;
-
-		if ( 0 === $pending ) {
-			// The changes cancelled out, e.g. an order cancelled while Square was unreachable.
-			self::clear_pending_inventory_adjustment( $product_id );
+		if ( 0 === (int) $adjustment ) {
 			return;
 		}
 
-		if ( 0 === $previous ) {
-			update_post_meta( $product_id, self::PENDING_INVENTORY_SINCE_META_KEY, gmdate( 'Y-m-d\TH:i:s\Z' ) );
-		}
-
-		update_post_meta( $product_id, self::PENDING_INVENTORY_ADJUSTMENT_META_KEY, $pending );
+		add_post_meta(
+			$product_id,
+			self::PENDING_INVENTORY_ADJUSTMENT_META_KEY,
+			array(
+				'qty'    => (int) $adjustment,
+				'at'     => microtime( true ),
+				'object' => self::get_inventory_baseline_value( $square_id ),
+			)
+		);
 
 		self::schedule_pending_inventory_adjustment( $product_id );
 	}
 
 	/**
-	 * Removes a product's pending change and its bookkeeping.
+	 * Removes the given held changes by meta ID, leaving any others in place.
 	 *
 	 * @since x.x.x
 	 *
-	 * @param int $product_id WooCommerce product ID.
+	 * @param array[] $rows Rows from get_pending_inventory_changes().
 	 */
-	private static function clear_pending_inventory_adjustment( $product_id ) {
-		delete_post_meta( $product_id, self::PENDING_INVENTORY_ADJUSTMENT_META_KEY );
-		delete_post_meta( $product_id, self::PENDING_INVENTORY_SINCE_META_KEY );
+	private static function delete_pending_inventory_changes( array $rows ) {
+		foreach ( $rows as $row ) {
+			delete_metadata_by_mid( 'post', $row['mid'] );
+		}
 	}
 
 	/**
-	 * Schedules a retry of a product's pending change and logs why the attempt failed.
+	 * Checks whether Square rejected an inventory change in a way a retry will not fix.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param \Exception $exception The exception from the API call.
+	 * @return bool
+	 */
+	private static function is_permanent_inventory_error( \Exception $exception ) {
+
+		// The API builds the message as "[CODE] detail" per error, joined with " | ".
+		foreach ( explode( ' | ', $exception->getMessage() ) as $segment ) {
+			if ( preg_match( '/^\[([A-Z][A-Z0-9_]*)\]/', trim( $segment ), $matches ) && in_array( $matches[1], self::PERMANENT_INVENTORY_ERROR_CODES, true ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Schedules a retry of a product's pending changes and logs why the attempt failed.
 	 *
 	 * @since x.x.x
 	 *
@@ -914,6 +1049,22 @@ class Order {
 	}
 
 	/**
+	 * Unschedules every pending resolve action when the plugin is deactivated.
+	 *
+	 * Held changes stay on their products, so nothing is lost: the next order or refund for a
+	 * product schedules its action again.
+	 *
+	 * @internal
+	 *
+	 * @since x.x.x
+	 */
+	public function unschedule_pending_inventory_adjustments() {
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			as_unschedule_all_actions( self::RESOLVE_INVENTORY_BASELINE_HOOK );
+		}
+	}
+
+	/**
 	 * Keeps the inventory bookkeeping meta off duplicated products.
 	 *
 	 * A copy carrying a pending change would send that change to Square a second time.
@@ -931,7 +1082,6 @@ class Order {
 			array(
 				self::INVENTORY_BASELINE_META_KEY,
 				self::PENDING_INVENTORY_ADJUSTMENT_META_KEY,
-				self::PENDING_INVENTORY_SINCE_META_KEY,
 			)
 		);
 	}
@@ -981,7 +1131,17 @@ class Order {
 				continue;
 			}
 
-			$adjustment           = -1 * ( $item->get_quantity() ); // we want a positive value to increase the stock and a negative number to decrease it.
+			$adjustment = -1 * ( $item->get_quantity() ); // we want a positive value to increase the stock and a negative number to decrease it.
+
+			// An earlier change for this product is still held. Sending the restock first would give
+			// a never counted item a history, and the held sale would then drift it once sent.
+			$square_id = Product::get_square_item_variation_id( $product->get_id(), false );
+
+			if ( $square_id && self::has_pending_inventory_changes( $product->get_id() ) ) {
+				self::defer_inventory_adjustment( $product->get_id(), $square_id, $adjustment );
+				continue;
+			}
+
 			$inventory_adjustment = Product::get_inventory_change_adjustment_type( $product, $adjustment );
 
 			if ( empty( $inventory_adjustment ) ) {
