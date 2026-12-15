@@ -330,7 +330,7 @@ class Payment_Gateway_Integration_Pre_Orders extends Payment_Gateway_Integration
 						$this->get_gateway()->perform_credit_card_authorization( $order ) ? 'Authorization' : 'Charge',
 						Payment_Gateway_Helper::payment_type_to_name( ( ! empty( $order->payment->card_type ) ? $order->payment->card_type : 'card' ) ),
 						$last_four,
-						( ! empty( $order->payment->exp_month ) && ! empty( $order->payment->exp_year ) ? $order->payment->exp_month . '/' . substr( $order->payment->exp_year, -2 ) : 'n/a' )
+						( ! empty( $order->payment->exp_month ) && ! empty( $order->payment->exp_year ) ? esc_html( $order->payment->exp_month . '/' . substr( $order->payment->exp_year, -2 ) ) : 'n/a' )
 					);
 
 				}

@@ -406,8 +406,19 @@ class Gateway extends Payment_Gateway_Direct {
 	 *
 	 * @param int|\WC_Order $order_id order ID or object
 	 * @return \WC_Order
+	 * @throws \Exception if payment details are posted by someone who may not pay for the order
 	 */
 	public function get_order( $order_id ) {
+
+		$field_prefix = 'wc-' . $this->get_id_dasherized();
+
+		// Posted payment details are charged as the Square customer of the order's user, so they are only accepted from
+		// someone who may pay for the order. Renewals, pre-order releases and captures post none and have no payer present.
+		if ( Square_Helper::get_post( $field_prefix . '-payment-nonce' ) || Square_Helper::get_post( $field_prefix . '-payment-token' ) || $this->is_gift_card_applied() ) {
+			if ( ! Order_Ajax_Authorization::current_user_can_pay_for_order( is_numeric( $order_id ) ? wc_get_order( $order_id ) : $order_id ) ) {
+				throw new \Exception( Order_Ajax_Authorization::get_invalid_order_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- already escaped in get_invalid_order_message()
+			}
+		}
 
 		$order = parent::get_order( $order_id );
 
