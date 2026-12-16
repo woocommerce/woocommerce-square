@@ -708,7 +708,7 @@ class Orders extends API\Request {
 	/**
 	 * Gets the Square tax object for a WooCommerce tax rate ID.
 	 *
-	 * @since x.x.x
+	 * @since 5.5.6
 	 *
 	 * @param \Square\Models\OrderLineItemTax[] $taxes   Order taxes keyed by rate_id, from get_order_taxes().
 	 * @param int|string                        $rate_id WooCommerce tax rate ID.
@@ -730,7 +730,7 @@ class Orders extends API\Request {
 	/**
 	 * Logs a line item tax that references a tax rate missing from the order's taxes.
 	 *
-	 * @since x.x.x
+	 * @since 5.5.6
 	 *
 	 * @param \WC_Order      $order   WooCommerce order object.
 	 * @param \WC_Order_Item $item    Order item carrying the tax.
