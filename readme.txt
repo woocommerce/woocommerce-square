@@ -1,10 +1,10 @@
 === WooCommerce Square ===
 Contributors: woocommerce, automattic
 Tags: credit card, square, woocommerce, inventory sync
-Requires at least: 6.9
+Requires at least: 7.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 5.5.5
+Stable tag: 5.5.6
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -71,6 +71,14 @@ If you get stuck, you can ask for help in the [Plugin Forum](https://wordpress.o
 2. The payment gateway settings.
 
 == Changelog ==
+
+= 5.5.6 - 2026-12-16 =
+* Fix - Apple Pay and Google Pay payments failing on the first attempt when the cart had no shipping rates yet.
+* Fix - Checkout and subscription renewals no longer fail with a fatal error when a tax plugin leaves a line item tax that has no matching order tax.
+* Fix - Make Square location and saved-card caching compatible with object cache prefetching.
+* Dev - Bump WordPress minimum supported version to 7.0.
+* Dev - Bump WooCommerce "tested up to" version 11.4.
+* Dev - Bump WooCommerce minimum supported version to 11.2.
 
 = 5.5.5 - 2026-12-08 =
 * Fix - Improve the display of card payment details in order notes.

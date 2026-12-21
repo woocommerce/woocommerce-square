@@ -186,6 +186,7 @@ class Payment_Gateway_Payment_Tokens_Handler {
 
 			if ( $transient_key ) {
 				delete_transient( $transient_key );
+				delete_transient( $transient_key . '_ids' );
 			}
 		} else {
 
@@ -746,7 +747,13 @@ class Payment_Gateway_Payment_Tokens_Handler {
 	 * @param int|string $user_id
 	 */
 	public function clear_transient( $user_id ) {
-		delete_transient( $this->get_transient_key( $user_id ) );
+		$transient_key = $this->get_transient_key( $user_id );
+
+		delete_transient( $transient_key );
+
+		if ( $transient_key ) {
+			delete_transient( $transient_key . '_ids' );
+		}
 	}
 
 	/**
