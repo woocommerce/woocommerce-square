@@ -119,6 +119,18 @@ class Order {
 	const PHYSICAL_COUNT_LOOKUP_MARGIN = 5 * MINUTE_IN_SECONDS;
 
 	/**
+	 * Most pages of Square inventory counts read when looking for the newest count.
+	 *
+	 * Only a long outage with many counts in between fills more than one page. The limit keeps a
+	 * background run from making an unbounded number of API calls.
+	 *
+	 * @since x.x.x
+	 *
+	 * @var int
+	 */
+	const PHYSICAL_COUNT_LOOKUP_MAX_PAGES = 5;
+
+	/**
 	 * Array of previous stock values.
 	 *
 	 * @var array
@@ -725,7 +737,17 @@ class Order {
 				// Never counted: WooCommerce's quantity already includes every change held until it is
 				// read. Read it fresh, and note when, so only the changes it includes are removed.
 				$counted_at = microtime( true );
-				wp_cache_delete( $product_id, 'post_meta' );
+
+				// clean_post_cache() also clears WooCommerce's product object cache, which clearing the
+				// meta cache alone does not. A variation whose stock the parent manages reads the
+				// parent's quantity, so the parent's cache is cleared too.
+				$stock_owner_id = $product->get_stock_managed_by_id();
+				clean_post_cache( $product_id );
+
+				if ( $stock_owner_id && $stock_owner_id !== $product_id ) {
+					clean_post_cache( $stock_owner_id );
+				}
+
 				$product          = wc_get_product( $product_id );
 				$inventory_change = $product ? Product::get_inventory_change_physical_count_type( $product ) : null;
 			}
@@ -774,9 +796,11 @@ class Order {
 	/**
 	 * Gets the time of the newest absolute count Square received for an object after a given time.
 	 *
-	 * Reads only PHYSICAL_COUNT changes, so the answer is one small page regardless of how busy the
-	 * item is. Uses the count's occurred_at time: the plugin sets it from the same server clock that
-	 * timestamps held changes, so the two compare reliably.
+	 * Reads only PHYSICAL_COUNT changes, so the answer is usually one small page however busy the
+	 * item is. Square returns the oldest changes first, so the newest count can be on a later page:
+	 * the cursor is followed, up to PHYSICAL_COUNT_LOOKUP_MAX_PAGES pages. Uses the count's
+	 * occurred_at time: the plugin sets it from the same server clock that timestamps held changes,
+	 * so the two compare reliably.
 	 *
 	 * @since x.x.x
 	 *
@@ -787,44 +811,58 @@ class Order {
 	 */
 	private static function get_latest_physical_count_time( $square_id, $since ) {
 
-		try {
-			$response = wc_square()->get_api()->batch_retrieve_inventory_changes(
-				array(
-					'catalog_object_ids' => array( $square_id ),
-					'location_ids'       => array( wc_square()->get_settings_handler()->get_location_id() ),
-					'types'              => array( 'PHYSICAL_COUNT' ),
-					'updated_after'      => gmdate( 'Y-m-d\TH:i:s\Z', (int) floor( $since ) - self::PHYSICAL_COUNT_LOOKUP_MARGIN ),
-				)
-			);
-		} catch ( \Exception $exception ) {
-			wc_square()->log( 'Could not check Square for a newer inventory count: ' . $exception->getMessage() );
-			return null;
-		}
-
-		$data = $response->get_data();
-
-		if ( ! $data instanceof \Square\Models\BatchRetrieveInventoryChangesResponse ) {
-			wc_square()->log( 'Could not check Square for a newer inventory count: unexpected API response.' );
-			return null;
-		}
-
 		$latest = false;
+		$cursor = null;
+		$page   = 0;
 
-		// Match the object id rather than trusting a non-empty response: Square drops the object
-		// filter when the object does not exist and answers for the whole location.
-		foreach ( is_array( $data->getChanges() ) ? $data->getChanges() : array() as $change ) {
+		do {
+			++$page;
 
-			$count = $change->getPhysicalCount();
-
-			if ( ! $count || $square_id !== $count->getCatalogObjectId() ) {
-				continue;
+			try {
+				$response = wc_square()->get_api()->batch_retrieve_inventory_changes(
+					array(
+						'catalog_object_ids' => array( $square_id ),
+						'location_ids'       => array( wc_square()->get_settings_handler()->get_location_id() ),
+						'types'              => array( 'PHYSICAL_COUNT' ),
+						'updated_after'      => gmdate( 'Y-m-d\TH:i:s\Z', (int) floor( $since ) - self::PHYSICAL_COUNT_LOOKUP_MARGIN ),
+						'cursor'             => $cursor,
+					)
+				);
+			} catch ( \Exception $exception ) {
+				wc_square()->log( 'Could not check Square for a newer inventory count: ' . $exception->getMessage() );
+				return null;
 			}
 
-			$occurred_at = strtotime( (string) $count->getOccurredAt() );
+			$data = $response->get_data();
 
-			if ( $occurred_at && ( false === $latest || $occurred_at > $latest ) ) {
-				$latest = (float) $occurred_at;
+			if ( ! $data instanceof \Square\Models\BatchRetrieveInventoryChangesResponse ) {
+				wc_square()->log( 'Could not check Square for a newer inventory count: unexpected API response.' );
+				return null;
 			}
+
+			// Match the object id rather than trusting a non-empty response: Square drops the object
+			// filter when the object does not exist and answers for the whole location.
+			foreach ( is_array( $data->getChanges() ) ? $data->getChanges() : array() as $change ) {
+
+				$count = $change->getPhysicalCount();
+
+				if ( ! $count || $square_id !== $count->getCatalogObjectId() ) {
+					continue;
+				}
+
+				$occurred_at = strtotime( (string) $count->getOccurredAt() );
+
+				if ( $occurred_at && ( false === $latest || $occurred_at > $latest ) ) {
+					$latest = (float) $occurred_at;
+				}
+			}
+
+			$cursor = $data->getCursor();
+
+		} while ( $cursor && $page < self::PHYSICAL_COUNT_LOOKUP_MAX_PAGES );
+
+		if ( $cursor ) {
+			wc_square()->log( sprintf( 'Read only the first %1$d pages of Square inventory counts for %2$s. A newer count on a later page was not seen.', self::PHYSICAL_COUNT_LOOKUP_MAX_PAGES, $square_id ) );
 		}
 
 		return $latest;
@@ -884,6 +922,9 @@ class Order {
 	private static function get_pending_inventory_changes( $product_id ) {
 		global $wpdb;
 
+		// A direct query instead of get_post_meta(): get_post_meta() reads the meta cache, which can
+		// still hold the rows from before another request added or deleted one. The meta IDs this
+		// returns also let the caller delete exactly the rows it handled.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$results = $wpdb->get_results(
 			$wpdb->prepare(
