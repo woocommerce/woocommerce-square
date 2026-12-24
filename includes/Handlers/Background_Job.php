@@ -52,7 +52,7 @@ class Background_Job extends Background_Job_Handler {
 	 *
 	 * @var string[]
 	 */
-	const PERMANENT_SYNC_ERROR_CODES = array(
+	private const PERMANENT_SYNC_ERROR_CODES = array(
 		'UNAUTHORIZED',
 		'ACCESS_TOKEN_EXPIRED',
 		'ACCESS_TOKEN_REVOKED',
@@ -278,7 +278,7 @@ class Background_Job extends Background_Job_Handler {
 	 * @param \stdClass $job the failed job
 	 * @return bool
 	 */
-	protected function is_permanent_sync_failure( $job ) {
+	private function is_permanent_sync_failure( $job ) {
 
 		// API::do_post_parse_response_validation() builds the message as "[CODE] detail" per error,
 		// joined with " | ", so a code only ever appears at the start of a segment.
