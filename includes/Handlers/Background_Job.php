@@ -802,7 +802,7 @@ class Background_Job extends Background_Job_Handler {
 		$retention_days = max( 1, (int) apply_filters( 'wc_square_failed_action_retention_days', 30 ) );
 		$cutoff         = gmdate( 'Y-m-d H:i:s', time() - ( $retention_days * DAY_IN_SECONDS ) );
 
-		$hooks = array( 'wc_square_job_runner', 'wc_square_background_sync_cron', 'wc_square_sync', 'wc_square_sync_orders' );
+		$hooks = array( 'wc_square_job_runner', 'wc_square_background_sync_cron', 'wc_square_sync', 'wc_square_resume_sync', 'wc_square_sync_orders' );
 
 		try {
 			$store = \ActionScheduler_Store::instance();

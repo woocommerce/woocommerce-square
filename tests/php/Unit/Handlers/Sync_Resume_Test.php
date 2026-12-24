@@ -492,6 +492,30 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		$this->assertFalse( $this->next_resume() );
 	}
 
+	/** Failed resume actions are removed after the retention period, like the other sync actions. */
+	public function test_old_failed_resume_actions_are_cleaned_up() {
+		$store  = \ActionScheduler_Store::instance();
+		$old    = as_schedule_single_action( time() - 31 * DAY_IN_SECONDS, 'wc_square_resume_sync' );
+		$recent = as_schedule_single_action( time() - DAY_IN_SECONDS, 'wc_square_resume_sync' );
+		$store->mark_failure( $old );
+		$store->mark_failure( $recent );
+		delete_option( 'wc_square_failed_action_cleanup_at' );
+
+		$handler = wc_square()->get_background_job_handler();
+		$cleanup = new \ReflectionMethod( $handler, 'cleanup_stale_failed_actions' );
+		$cleanup->setAccessible( true );
+		$cleanup->invoke( $handler );
+
+		$failed = as_get_scheduled_actions(
+			array(
+				'hook'   => 'wc_square_resume_sync',
+				'status' => \ActionScheduler_Store::STATUS_FAILED,
+			),
+			'ids'
+		);
+		$this->assertEquals( array( $recent ), array_values( $failed ) );
+	}
+
 	/** Square as system of record keeps the existing failure behaviour. */
 	public function test_a_square_system_of_record_failure_is_not_resumed() {
 		wc_square()->get_settings_handler()->update_option( 'system_of_record', 'square' );
