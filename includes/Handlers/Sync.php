@@ -306,14 +306,15 @@ class Sync {
 		$remaining         = count( array_diff( $product_ids, $state['processed_product_ids'] ) );
 		$pending_inventory = count( $state['inventory_push_product_ids'] ) + count( $state['pull_inventory_variation_ids'] );
 
+		// The sync that stopped first is not an automatic attempt, so counting starts with its first resume.
+		$attempts = 0;
+
 		// Progress means fewer products left to push, or the same number with less inventory left to
 		// move. Compared in that order because the inventory pull queue grows while products are pushed.
 		if ( $previous && ! empty( $job->resumed ) ) {
 			$progressed = $remaining < $previous['remaining']
 				|| ( $remaining === $previous['remaining'] && $pending_inventory < $previous['pending_inventory'] );
 			$attempts   = $progressed ? 0 : $previous['attempts'] + 1;
-		} else {
-			$attempts = $remaining < $total ? 0 : 1;
 		}
 
 		/**

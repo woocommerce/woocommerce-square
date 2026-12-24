@@ -47,6 +47,7 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		wc_square()->get_background_job_handler()->clear_all_jobs();
 		wc_square()->get_sync_handler()->clear_sync_resume();
 		as_unschedule_all_actions( 'wc_square_job_runner' );
+		remove_filter( 'woocommerce_email_enabled_wc_square_sync_completed', '__return_true' );
 		wc_square()->get_settings_handler()->settings = $this->original_settings;
 		parent::tearDown();
 	}
@@ -239,8 +240,27 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		$this->assertSame( 0, wc_square()->get_sync_handler()->get_sync_resume_state()['attempts'] );
 	}
 
+	/** The sync the merchant started is not an automatic attempt, even when it fails before any progress. */
+	public function test_a_first_failure_without_progress_is_not_an_automatic_attempt() {
+		$this->fail_sync( $this->create_full_sync() );
+
+		$state = wc_square()->get_sync_handler()->get_sync_resume_state();
+		$this->assertSame( 0, $state['attempts'] );
+		$this->assertSame( 0, $state['done'] );
+		$this->assertLessThanOrEqual( time() + 6 * MINUTE_IN_SECONDS + 5, $state['next_at'], 'The first resume waits 5 minutes plus jitter.' );
+
+		for ( $attempt = 1; $attempt <= 5; $attempt++ ) {
+			$this->assertFalse( wc_square()->get_sync_handler()->get_sync_resume_state()['needs_attention'], 'All 5 automatic attempts must run.' );
+			$this->fail_sync( $this->create_full_sync( array( 'resumed' => true ) ) );
+		}
+
+		$this->assertTrue( wc_square()->get_sync_handler()->get_sync_resume_state()['needs_attention'] );
+	}
+
 	/** Attempts that make no progress stop at the ceiling and ask for attention. */
 	public function test_it_stops_and_asks_for_attention_after_the_ceiling() {
+		// The email is off by default.
+		add_filter( 'woocommerce_email_enabled_wc_square_sync_completed', '__return_true' );
 		reset_phpmailer_instance();
 
 		$this->fail_sync( $this->create_full_sync( array( 'processed_product_ids' => array( 101, 102 ) ) ) );
@@ -268,14 +288,16 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 
 		$this->assertSame( 0, count( tests_retrieve_phpmailer_instance()->mock_sent ), 'No email while the sync is still resuming on its own.' );
 
-		$this->fail_sync(
-			$this->create_full_sync(
-				array(
-					'resumed'               => true,
-					'processed_product_ids' => array( 101, 102 ),
-				)
+		$job = $this->create_full_sync(
+			array(
+				'resumed'               => true,
+				'processed_product_ids' => array( 101, 102 ),
 			)
 		);
+		$this->fail_sync( $job );
+		$this->fail_sync( $job );
+
+		$this->assertCount( 1, tests_retrieve_phpmailer_instance()->mock_sent, 'One email once it gives up, even if the job is failed twice.' );
 
 		$state = wc_square()->get_sync_handler()->get_sync_resume_state();
 		$this->assertSame( 5, $state['attempts'] );
