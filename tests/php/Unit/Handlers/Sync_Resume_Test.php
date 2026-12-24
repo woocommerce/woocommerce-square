@@ -21,6 +21,9 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 	/** @var int[] */
 	private $product_ids = array( 101, 102, 103, 104, 105, 106, 107, 108, 109, 110 );
 
+	/** @var array plugin settings before the test, kept in memory by the shared settings handler */
+	private $original_settings;
+
 	public function setUp(): void {
 		parent::setUp();
 
@@ -28,7 +31,10 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 			$this->markTestSkipped( 'The plugin instance and Action Scheduler are required.' );
 		}
 
+		$this->original_settings = wc_square()->get_settings_handler()->settings;
+
 		wc_square()->get_settings_handler()->update_option( 'system_of_record', 'woocommerce' );
+		$this->set_location( 'LOCATION1' );
 		add_filter( 'wc_square_access_token', array( $this, 'access_token' ) );
 
 		wc_square()->get_background_job_handler()->clear_all_jobs();
@@ -41,11 +47,17 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		wc_square()->get_background_job_handler()->clear_all_jobs();
 		wc_square()->get_sync_handler()->clear_sync_resume();
 		as_unschedule_all_actions( 'wc_square_job_runner' );
+		wc_square()->get_settings_handler()->settings = $this->original_settings;
 		parent::tearDown();
 	}
 
 	public function access_token() {
 		return 'test-token';
+	}
+
+	private function set_location( $location_id ) {
+		$settings = wc_square()->get_settings_handler();
+		$settings->update_option( $settings->get_environment() . '_location_id', $location_id );
 	}
 
 	/**
@@ -61,6 +73,7 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 					'action'      => 'sync',
 					'manual'      => true,
 					'full_sync'   => true,
+					'location_id' => 'LOCATION1',
 					'product_ids' => $this->product_ids,
 				),
 				$attrs
@@ -422,6 +435,56 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 
 		$this->assertSame( array(), Product::get_products_synced_with_square() );
 
+		wc_square()->get_sync_handler()->resume_sync();
+
+		$this->assertNull( wc_square()->get_background_job_handler()->get_job() );
+		$this->assertNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
+		$this->assertFalse( $this->next_resume() );
+	}
+
+	/** A sync started by the merchant keeps its progress when it resumes at the same location. */
+	public function test_the_resume_keeps_the_progress_at_the_same_location() {
+		$product_id = $this->create_synced_product();
+		$this->create_synced_product();
+
+		$job                        = wc_square()->get_sync_handler()->start_manual_sync();
+		$job->processed_product_ids = array( $product_id );
+		$this->fail_sync( $job );
+
+		wc_square()->get_sync_handler()->resume_sync();
+
+		$job = wc_square()->get_background_job_handler()->get_job();
+		$this->assertTrue( $job->resumed );
+		$this->assertSame( array( $product_id ), $job->processed_product_ids );
+	}
+
+	/** Products synced to the previous location are not done at the new one, so the sync starts over. */
+	public function test_the_resume_starts_over_when_the_location_changes() {
+		$product_id = $this->create_synced_product();
+		$this->create_synced_product();
+
+		$job                        = wc_square()->get_sync_handler()->start_manual_sync();
+		$job->processed_product_ids = array( $product_id );
+		$this->fail_sync( $job );
+
+		$this->set_location( 'LOCATION2' );
+		wc_square()->get_sync_handler()->resume_sync();
+
+		$job = wc_square()->get_background_job_handler()->get_job();
+		$this->assertNotNull( $job, 'The sync still continues on its own.' );
+		$this->assertTrue( $job->full_sync );
+		$this->assertFalse( isset( $job->resumed ) );
+		$this->assertSame( array(), $job->processed_product_ids );
+		$this->assertNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
+	}
+
+	/** Without a location there is nowhere to sync to, so the resume does not run. */
+	public function test_the_resume_stops_when_no_location_is_set() {
+		$this->create_synced_product();
+		$this->fail_sync( $this->create_full_sync( array( 'processed_product_ids' => array( 101, 102 ) ) ) );
+		wc_square()->get_background_job_handler()->clear_all_jobs();
+
+		$this->set_location( '' );
 		wc_square()->get_sync_handler()->resume_sync();
 
 		$this->assertNull( wc_square()->get_background_job_handler()->get_job() );

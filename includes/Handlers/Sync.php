@@ -184,6 +184,7 @@ class Sync {
 			'manual'      => true,
 			'product_ids' => $product_ids,
 			'full_sync'   => $full_sync,
+			'location_id' => $this->get_plugin()->get_settings_handler()->get_location_id(),
 		);
 
 		// Only the automatic resume continues from saved progress, skipping what the stopped sync had
@@ -238,8 +239,8 @@ class Sync {
 
 		$settings = $this->get_plugin()->get_settings_handler();
 
-		if ( ! $settings->is_system_of_record_woocommerce() || ! $settings->is_connected() ) {
-			wc_square()->log( 'Not resuming the stopped sync because WooCommerce is no longer the system of record or Square is disconnected.' );
+		if ( ! $settings->is_system_of_record_woocommerce() || ! $settings->is_connected() || ! $settings->get_location_id() ) {
+			wc_square()->log( 'Not resuming the stopped sync because WooCommerce is no longer the system of record, Square is disconnected or no location is set.' );
 			$this->clear_sync_resume();
 			return;
 		}
@@ -258,7 +259,10 @@ class Sync {
 			return;
 		}
 
-		$this->is_resuming = true;
+		// The saved progress only holds for the location it was made at. Each environment has its own
+		// location, so this also covers a switch between sandbox and production. When it no longer
+		// matches, the sync starts over.
+		$this->is_resuming = $settings->get_location_id() === $resume_state['location_id'];
 		$job               = $this->start_manual_sync();
 		$this->is_resuming = false;
 
@@ -289,7 +293,10 @@ class Sync {
 		}
 
 		$product_ids = ! empty( $job->validated_product_ids ) ? (array) $job->validated_product_ids : (array) $job->product_ids;
-		$state       = array( 'job_id' => $job->id ?? '' );
+		$state       = array(
+			'job_id'      => $job->id ?? '',
+			'location_id' => $job->location_id ?? '',
+		);
 
 		foreach ( $this->sync_resume_attrs as $attr ) {
 			$state[ $attr ] = array_values( array_unique( (array) ( $job->$attr ?? array() ) ) );
