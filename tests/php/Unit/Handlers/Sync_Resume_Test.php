@@ -14,6 +14,7 @@ namespace WooCommerce\Square\Tests\Unit\Handlers;
 
 use WP_UnitTestCase;
 use WooCommerce\Square\Handlers\Product;
+use WooCommerce\Square\Sync\Manual_Synchronization;
 use WooCommerce\Square\Sync\Records;
 
 class Sync_Resume_Test extends WP_UnitTestCase {
@@ -101,6 +102,14 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		Product::set_synced_with_square( $product );
 
 		return $product->get_id();
+	}
+
+	/** Calls a protected method on a sync. */
+	private function call( $sync, $method, ...$args ) {
+		$reflection = new \ReflectionMethod( $sync, $method );
+		$reflection->setAccessible( true );
+
+		return $reflection->invokeArgs( $sync, $args );
 	}
 
 	private function latest_record() {
@@ -462,6 +471,30 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		$this->assertNull( wc_square()->get_background_job_handler()->get_job() );
 		$this->assertNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
 		$this->assertFalse( $this->next_resume() );
+	}
+
+	/** Skipped products count as done, so the resumed sync must still report them when it completes. */
+	public function test_the_resumed_sync_reports_products_skipped_before_it_stopped() {
+		$product_id = $this->create_synced_product();
+		$this->create_synced_product();
+
+		$sync = new Manual_Synchronization( wc_square()->get_sync_handler()->start_manual_sync() );
+		$this->call( $sync, 'record_skipped_product', $product_id, 'Invalid name' );
+		$this->call( $sync, 'set_attr', 'processed_product_ids', array( $product_id ) );
+		$this->call( $sync, 'fail', '[RATE_LIMITED] Too many requests.' );
+
+		wc_square()->get_sync_handler()->resume_sync();
+		$job = wc_square()->get_background_job_handler()->get_job();
+		$this->assertTrue( $job->resumed );
+
+		Records::clean_records();
+		$this->call( new Manual_Synchronization( $job ), 'complete' );
+
+		$messages = array();
+		foreach ( Records::get_records() as $record ) {
+			$messages[] = $record->get_message();
+		}
+		$this->assertStringContainsString( 'Sync completed with 1 errors. 1 products were skipped', implode( "\n", $messages ) );
 	}
 
 	/** A sync started by the merchant keeps its progress when it resumes at the same location. */

@@ -55,7 +55,7 @@ class Sync {
 	private $is_resuming = false;
 
 	/** @var string[] job attributes carried into a resumed full sync so it continues where the last one stopped */
-	private $sync_resume_attrs = array( 'processed_product_ids', 'inventory_push_product_ids', 'pull_inventory_variation_ids' );
+	private $sync_resume_attrs = array( 'processed_product_ids', 'inventory_push_product_ids', 'pull_inventory_variation_ids', 'failed_product_ids' );
 
 
 	/**
@@ -202,7 +202,8 @@ class Sync {
 			foreach ( $this->sync_resume_attrs as $attr ) {
 				$attrs[ $attr ] = $resume_state[ $attr ];
 			}
-			$attrs['resumed'] = true;
+			$attrs['sync_error_count'] = $resume_state['sync_error_count'];
+			$attrs['resumed']          = true;
 		}
 
 		$job = $this->get_plugin()->get_background_job_handler()->create_job( $attrs );
@@ -294,8 +295,9 @@ class Sync {
 
 		$product_ids = ! empty( $job->validated_product_ids ) ? (array) $job->validated_product_ids : (array) $job->product_ids;
 		$state       = array(
-			'job_id'      => $job->id ?? '',
-			'location_id' => $job->location_id ?? '',
+			'job_id'           => $job->id ?? '',
+			'location_id'      => $job->location_id ?? '',
+			'sync_error_count' => (int) ( $job->sync_error_count ?? 0 ),
 		);
 
 		foreach ( $this->sync_resume_attrs as $attr ) {
