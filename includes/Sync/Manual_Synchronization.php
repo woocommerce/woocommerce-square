@@ -2906,7 +2906,9 @@ class Manual_Synchronization extends Stepped_Job {
 			)
 		);
 
-		$response_data = null;
+		$response_data      = null;
+		$response_counts    = array();
+		$catalog_object_ids = array();
 
 		// if a response was never cleared, we likely had a timeout
 		if ( null !== $in_progress['response_data'] ) {
@@ -2927,17 +2929,10 @@ class Manual_Synchronization extends Stepped_Job {
 				return;
 			}
 
-			if ( count( $square_variation_ids ) > self::BATCH_INVENTORY_COUNTS_LIMIT ) {
-
-				$variation_ids_batch = array_slice( $square_variation_ids, 0, self::BATCH_INVENTORY_COUNTS_LIMIT );
-
-				$this->set_attr( 'pull_inventory_variation_ids', array_diff( $square_variation_ids, $variation_ids_batch ) );
-
-				$square_variation_ids = $variation_ids_batch;
-			}
+			// The batch stays in the queue until it is handled, so a failed request cannot lose it.
+			$square_variation_ids = array_slice( $square_variation_ids, 0, self::BATCH_INVENTORY_COUNTS_LIMIT );
 
 			$cursor             = '';
-			$response_counts    = array();
 			$location_ids       = array( wc_square()->get_settings_handler()->get_location_id() );
 			$catalog_object_ids = array_values( $square_variation_ids );
 
@@ -2961,6 +2956,7 @@ class Manual_Synchronization extends Stepped_Job {
 				if ( ! is_array( $response_data->getCounts() ) ) {
 
 					$this->set_attr( 'processed_square_variation_ids', array_merge( $processed_ids, $square_variation_ids ) );
+					$this->remove_from_pull_inventory_queue( $catalog_object_ids );
 					return;
 				}
 
@@ -3000,14 +2996,7 @@ class Manual_Synchronization extends Stepped_Job {
 			// Verification unavailable and retries remain. Return WITHOUT marking anything processed
 			// so the step runs again; throwing would fail the whole sync for one transient error. Once
 			// the retries are spent the step proceeds writing no zeros and records an alert, and the
-			// interval poll picks those objects up again the next time Square reports a change. The
-			// queue attribute was already reduced by the batch slice above and these ids were never
-			// marked processed, so put them back or the retry would skip the whole batch.
-			$this->set_attr(
-				'pull_inventory_variation_ids',
-				array_values( array_unique( array_merge( (array) $this->get_attr( 'pull_inventory_variation_ids', array() ), $catalog_object_ids ) ) )
-			);
-
+			// interval poll picks those objects up again the next time Square reports a change.
 			return;
 		}
 
@@ -3078,8 +3067,25 @@ class Manual_Synchronization extends Stepped_Job {
 
 		$this->set_attr( 'processed_square_variation_ids', array_merge( $processed_ids, $in_progress['processed_variation_ids'] ) );
 
+		// The whole batch leaves the queue, including IDs Square has no catalog object for. Those are
+		// never marked processed, so they would be requested forever.
+		$this->remove_from_pull_inventory_queue( array_merge( $catalog_object_ids, $in_progress['processed_variation_ids'] ) );
+
 		// clear any in-progress data
 		$this->set_attr( 'in_progress_pull_inventory', array() );
+	}
+
+	/**
+	 * Removes handled variation IDs from the inventory pull queue.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string[] $variation_ids Square item variation IDs.
+	 */
+	private function remove_from_pull_inventory_queue( array $variation_ids ) {
+		$queued_ids = (array) $this->get_attr( 'pull_inventory_variation_ids', array() );
+
+		$this->set_attr( 'pull_inventory_variation_ids', array_values( array_diff( $queued_ids, $variation_ids ) ) );
 	}
 
 	/**

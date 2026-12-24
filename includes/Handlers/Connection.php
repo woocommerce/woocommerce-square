@@ -211,6 +211,9 @@ class Connection {
 
 		// clear all background jobs so further API requests aren't attempted
 		$this->get_plugin()->get_background_job_handler()->clear_all_jobs();
+
+		// drop the progress of a stopped full sync, so a resume does not run after a reconnect
+		$this->get_plugin()->get_sync_handler()->clear_sync_resume();
 	}
 
 
