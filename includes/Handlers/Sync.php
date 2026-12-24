@@ -251,6 +251,13 @@ class Sync {
 			return;
 		}
 
+		// A sync job with no product IDs syncs every product, so never resume into an empty list.
+		if ( empty( Product::get_products_synced_with_square() ) ) {
+			wc_square()->log( 'Not resuming the stopped sync because no products are set to sync with Square.' );
+			$this->clear_sync_resume();
+			return;
+		}
+
 		$this->is_resuming = true;
 		$job               = $this->start_manual_sync();
 		$this->is_resuming = false;

@@ -13,6 +13,7 @@
 namespace WooCommerce\Square\Tests\Unit\Handlers;
 
 use WP_UnitTestCase;
+use WooCommerce\Square\Handlers\Product;
 use WooCommerce\Square\Sync\Records;
 
 class Sync_Resume_Test extends WP_UnitTestCase {
@@ -76,6 +77,18 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		wc_square()->get_background_job_handler()->fail_job( $job, '[RATE_LIMITED] Catalog locked by prior request.' );
 	}
 
+	/** Creates a product that is set to sync with Square. */
+	private function create_synced_product() {
+		$product = new \WC_Product_Simple();
+		$product->set_name( 'Synced product' );
+		$product->set_status( 'publish' );
+		$product->save();
+
+		Product::set_synced_with_square( $product );
+
+		return $product->get_id();
+	}
+
 	private function latest_record() {
 		$records = Records::get_records();
 
@@ -136,6 +149,8 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 
 	/** The resume starts a full sync seeded with the carried progress. */
 	public function test_the_resume_starts_a_full_sync_that_skips_what_was_done() {
+		$product_id = $this->create_synced_product();
+
 		$this->fail_sync(
 			$this->create_full_sync(
 				array(
@@ -154,6 +169,7 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		$this->assertNotNull( $job, 'The resume must start a job.' );
 		$this->assertTrue( $job->full_sync );
 		$this->assertTrue( $job->resumed );
+		$this->assertSame( array( $product_id ), $job->product_ids );
 		$this->assertEqualsCanonicalizing( array( 101, 102, 103 ), $job->processed_product_ids );
 		$this->assertSame( array( 103 ), $job->inventory_push_product_ids );
 		$this->assertSame( array( 'VAR1' ), $job->pull_inventory_variation_ids );
@@ -396,6 +412,23 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 		$this->assertNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
 	}
 
+	/**
+	 * A resume due after every product was set not to sync does not run. An empty product list reads as
+	 * "all products" when the job validates it, which would push the whole catalog to Square.
+	 */
+	public function test_the_resume_stops_when_no_products_are_set_to_sync() {
+		$this->fail_sync( $this->create_full_sync( array( 'processed_product_ids' => array( 101, 102 ) ) ) );
+		wc_square()->get_background_job_handler()->clear_all_jobs();
+
+		$this->assertSame( array(), Product::get_products_synced_with_square() );
+
+		wc_square()->get_sync_handler()->resume_sync();
+
+		$this->assertNull( wc_square()->get_background_job_handler()->get_job() );
+		$this->assertNull( wc_square()->get_sync_handler()->get_sync_resume_state() );
+		$this->assertFalse( $this->next_resume() );
+	}
+
 	/** Square as system of record keeps the existing failure behaviour. */
 	public function test_a_square_system_of_record_failure_is_not_resumed() {
 		wc_square()->get_settings_handler()->update_option( 'system_of_record', 'square' );
@@ -411,6 +444,7 @@ class Sync_Resume_Test extends WP_UnitTestCase {
 	public function test_a_permanent_error_fails_the_sync_without_resuming() {
 		$this->fail_sync( $this->create_full_sync( array( 'processed_product_ids' => array( 101 ) ) ) );
 		$this->assertNotFalse( $this->next_resume() );
+		Records::clean_records();
 
 		$job = $this->create_full_sync(
 			array(
