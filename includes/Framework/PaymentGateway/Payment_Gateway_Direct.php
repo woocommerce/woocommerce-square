@@ -484,17 +484,28 @@ abstract class Payment_Gateway_Direct extends Payment_Gateway {
 	 * @see WooCommerce\Square\Framework\PaymentGateway\Payment_Gateway::get_order()
 	 * @param int|\WC_Order $order_id order ID being processed
 	 * @return WC_Order_Square object with payment and transaction information attached
+	 * @throws \Exception if the posted saved payment method is not one of the order customer's saved payment methods
 	 */
 	public function get_order( $order_id ) {
 		$order = parent::get_order( $order_id );
 
-		// paying with tokenized payment method (we've already verified that this token exists in the validate_fields method)
+		// paying with tokenized payment method
 		$token_id = Square_Helper::get_post( 'wc-' . $this->get_id_dasherized() . '-payment-token' );
 
 		// payment info
 		if ( $token_id ) {
-			$token          = \WC_Payment_Tokens::get( $token_id );
-			$token          = $this->get_payment_tokens_handler()->get_token( $order->get_user_id(), $token->get_token() );
+			$token = \WC_Payment_Tokens::get( $token_id );
+
+			if ( $token ) {
+				$token = $this->get_payment_tokens_handler()->get_token( $order->get_user_id(), $token->get_token() );
+			}
+
+			// The posted ID may no longer exist (e.g. the saved card was removed in another tab), or may not be one of
+			// the order customer's saved cards for this gateway. Stop with a checkout notice instead of a fatal error.
+			if ( ! $token ) {
+				throw new \Exception( esc_html__( 'Payment error, please try another payment method or contact us to complete your transaction.', 'woocommerce-square' ) );
+			}
+
 			$verified_token = Square_Helper::get_post( 'wc-' . $this->get_id_dasherized() . '-verified-token' );
 
 			$order->payment->token          = $token->get_token();
