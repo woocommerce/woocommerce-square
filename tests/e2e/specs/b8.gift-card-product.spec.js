@@ -128,11 +128,14 @@ test( 'Purchase Gift card product @giftcard', async ( { page } ) => {
 test( 'Gift card recipient email @giftcard', async ( { page } ) => {
 	await page.goto( '/wp-admin/admin.php?page=email-log' );
 	await page.locator( 'tr', { hasText: /Gift Card!/ } ).locator( '.view-content a' ).first().dispatchEvent( 'click' );
-	await expect( await page.locator( '#template_container' ).getByText( 'woocommerce-square Gift Card received!' ) ).toBeVisible();
-	await expect( await page.locator( '#template_container' ).getByText( 'Hey Emily Doe, you just received a gift card!' ) ).toBeVisible();
-	await expect( await page.locator( '#wc-square-gift-card-email__card-balance' ) ).toContainText( '$25.00' )
-	await expect( await page.locator( '#wc-square-gift-card-email__card-number' ) ).toContainText( process.env.PURCHASED_GAN )
-	await expect( await page.locator( '#template_container' ).getByText( 'We look forward to seeing you soon at http://localhost:8889' ) ).toBeVisible();
+
+	// Email Log shows the HTML email inside an iframe.
+	const email = page.frameLocator( '#tabs-preview iframe' );
+	await expect( await email.locator( '#template_container' ).getByText( 'woocommerce-square Gift Card received!' ) ).toBeVisible();
+	await expect( await email.locator( '#template_container' ).getByText( 'Hey Emily Doe, you just received a gift card!' ) ).toBeVisible();
+	await expect( await email.locator( '#wc-square-gift-card-email__card-balance' ) ).toContainText( '$25.00' )
+	await expect( await email.locator( '#wc-square-gift-card-email__card-number' ) ).toContainText( process.env.PURCHASED_GAN )
+	await expect( await email.locator( '#template_container' ).getByText( 'We look forward to seeing you soon at http://localhost:8889' ) ).toBeVisible();
 } );
 
 test( 'Reload Gift Card @giftcard', async ( { page } ) => {
