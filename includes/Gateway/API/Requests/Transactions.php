@@ -142,7 +142,11 @@ class Transactions extends \WooCommerce\Square\API\Request {
 			$this->square_request->setShippingAddress( $shipping_address );
 		}
 
-		$this->square_request->setBuyerEmailAddress( $order->get_billing_email() );
+		$billing_email = $order->get_billing_email();
+
+		if ( '' !== $billing_email ) {
+			$this->square_request->setBuyerEmailAddress( $billing_email );
+		}
 
 		if ( ! empty( $order->square_order_id ) ) {
 			$this->square_request->setOrderId( $order->square_order_id );
