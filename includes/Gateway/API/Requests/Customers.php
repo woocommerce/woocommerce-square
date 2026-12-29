@@ -66,7 +66,9 @@ class Customers extends API\Requests\Customers {
 		$customer_request->setGivenName( $order->get_billing_first_name() );
 		$customer_request->setFamilyName( $order->get_billing_last_name() );
 		$customer_request->setCompanyName( $order->get_billing_company() );
-		$customer_request->setEmailAddress( $email );
+		if ( '' !== $email ) {
+			$customer_request->setEmailAddress( $email );
+		}
 		$customer_request->setPhoneNumber( $order->get_billing_phone() );
 
 		if ( $order->get_user_id() ) {
