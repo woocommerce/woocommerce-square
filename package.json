@@ -73,6 +73,12 @@
     "@wp-playground/storage": {
       "isomorphic-git": "~1.38.10"
     },
-    "serialize-javascript": "^7.0.3"
+    "serialize-javascript": "^7.0.3",
+    "css-select": {
+      "domutils": "^4.1.0"
+    },
+    "htmlparser2": {
+      "domutils": "^4.1.0"
+    }
   }
 }
